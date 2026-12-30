@@ -26,9 +26,11 @@
   const ONBOARDING_EXAMPLES = [
     { id: 'bug', label: '버그 수정', text: '로그인 세션 만료 후 401 반복 버그를 재현 테스트와 함께 수정해줘' },
     { id: 'feat', label: '신규 기능', text: '웹 대시보드에 주간 진척률 요약 카드와 단위 테스트를 추가해줘' },
-    { id: 'sec', label: '보안 검토', text: '결제 API 웹훅 서명 검증 및 P0 보안 감사를 수행하고 승인 스레드를 열어줘' },
+    { id: 'sec', label: '보안 검토', text: '결제 API 웹훅 서명 검증 및 보안 감사를 수행하고 확인 스레드를 열어줘' },
     { id: 'deploy', label: '배포 자동화', text: '릴리즈 파이프라인 자동 빌드 및 배포 전 헬스체크 스크립트를 점검해줘' }
   ];
+
+  const OB_PRIORITY_LABELS = { P0: '가장 급함', P1: '보통', P2: '천천히' };
 
   function computeOnboardingModel() {
     const projs = state.projects || [];
@@ -115,13 +117,9 @@
     const projAreas = (state.areas || []).filter(a => !proj || !a.project_id || a.project_id === proj.project_id);
     const msList = (state.overview?.milestones || []).filter(m => !proj || !m.project_id || m.project_id === proj.project_id);
 
-    let priority = 'P1';
-    if (/(p0|긴급|장애|보안|결제|인증|db|마이그레이션|배포|환불|권한|security|auth|billing|deploy|critical)/i.test(text)) {
-      priority = 'P0';
-    } else if (/(p2|문서|정리|리팩터|readme|docs|주석|번역)/i.test(text)) {
-      priority = 'P2';
-    }
-    const isOneWay = priority === 'P0' || /(one-way|승인|배포|결제|보안|삭제|마이그레이션|production|deploy|refund|delete)/i.test(text);
+    const priority = Object.prototype.hasOwnProperty.call(OB_PRIORITY_LABELS, state.obDraftPriority)
+      ? state.obDraftPriority
+      : 'P1';
 
     let matchedArea = projAreas[0] || (state.areas || [])[0] || null;
     if (text && projAreas.length) {
@@ -143,7 +141,7 @@
     }
 
     const activeMs = msList.find(m => m.status === 'active') || msList[0] || null;
-    return { text, proj, area: matchedArea, milestone: activeMs, priority, isOneWay };
+    return { text, proj, area: matchedArea, milestone: activeMs, priority };
   }
 
   function openOnboardingHome() {
@@ -304,20 +302,27 @@
                   `).join('')}
                 </div>
                 <div class="ob-textarea-box">
-                  <textarea id="obDraftInput" maxlength="500" placeholder="예: 결제 API 웹훅 중복 처리를 방지하고 P0 보안 검토 후 배포해줘">${esc(draftVal)}</textarea>
+                  <textarea id="obDraftInput" maxlength="500" placeholder="예: 로그인 세션 만료 후 401 반복 버그를 수정해줘">${esc(draftVal)}</textarea>
                   <div class="ob-textarea-foot">
-                    <span>키워드 자동 분석 · 영역/승인 자동 매핑</span>
+                    <span>영역만 참고로 맞추고, 급함 정도는 직접 고르세요</span>
                     <span id="obDraftCount">${draftVal.length} / 500</span>
                   </div>
                 </div>
               </div>
               <div>
-                <div class="ob-chips-lbl">peers-team이 자동 설정할 항목</div>
+                <div class="ob-chips-lbl" id="obDraftPrioLabel">중요도 직접 선택 (기본: 보통)</div>
+                <div class="ob-ex-bar" role="group" aria-labelledby="obDraftPrioLabel">
+                  ${Object.entries(OB_PRIORITY_LABELS).map(([code, lbl]) => `
+                    <button type="button" class="ob-ex-pill" data-ob-prio="${code}" aria-pressed="${draft.priority === code ? 'true' : 'false'}">${esc(lbl)} (${code})</button>
+                  `).join('')}
+                </div>
+              </div>
+              <div>
+                <div class="ob-chips-lbl">등록될 항목</div>
                 <div class="ob-chips-wrap" id="obDraftChips">
                   <span class="ob-chip">프로젝트 · ${esc(draft.proj ? draft.proj.name : '등록 필요')}</span>
                   <span class="ob-chip">영역 · ${esc(draft.area ? draft.area.name : '기본 영역')}</span>
-                  <span class="ob-chip ${draft.isOneWay ? 'warn' : 'ok'}">승인 · ${draft.isOneWay ? '승인 필수 변경(사람 확인)' : '자동 가능(자율 실행)'}</span>
-                  <span class="ob-chip indigo">우선순위 · ${esc(draft.priority)}</span>
+                  <span class="ob-chip indigo">중요도 · ${esc(OB_PRIORITY_LABELS[draft.priority] || '보통')} (${esc(draft.priority)})</span>
                   ${draft.milestone ? `<span class="ob-chip">마일스톤 · ${esc(truncText(draft.milestone.title || draft.milestone.milestone_id, 24))}</span>` : ''}
                 </div>
               </div>
@@ -423,19 +428,24 @@
     const draftCnt = el.querySelector('#obDraftCount');
     const draftChips = el.querySelector('#obDraftChips');
     const draftMsg = el.querySelector('#obDraftMsg');
+    function refreshDraftChips() {
+      const d = analyzeQuickDraft(draftInp ? draftInp.value : '');
+      if (draftChips) {
+        draftChips.innerHTML = `
+          <span class="ob-chip">프로젝트 · ${esc(d.proj ? d.proj.name : '등록 필요')}</span>
+          <span class="ob-chip">영역 · ${esc(d.area ? d.area.name : '기본 영역')}</span>
+          <span class="ob-chip indigo">중요도 · ${esc(OB_PRIORITY_LABELS[d.priority] || '보통')} (${esc(d.priority)})</span>
+          ${d.milestone ? `<span class="ob-chip">마일스톤 · ${esc(truncText(d.milestone.title || d.milestone.milestone_id, 24))}</span>` : ''}`;
+      }
+      el.querySelectorAll('[data-ob-prio]').forEach(b => {
+        b.setAttribute('aria-pressed', b.dataset.obPrio === d.priority ? 'true' : 'false');
+      });
+    }
     if (draftInp) {
       draftInp.addEventListener('input', () => {
         state.obDraftText = draftInp.value;
         if (draftCnt) draftCnt.textContent = `${draftInp.value.length} / 500`;
-        const d = analyzeQuickDraft(draftInp.value);
-        if (draftChips) {
-          draftChips.innerHTML = `
-            <span class="ob-chip">프로젝트 · ${esc(d.proj ? d.proj.name : '등록 필요')}</span>
-            <span class="ob-chip">영역 · ${esc(d.area ? d.area.name : '기본 영역')}</span>
-            <span class="ob-chip ${d.isOneWay ? 'warn' : 'ok'}">승인 · ${d.isOneWay ? '승인 필수 변경(사람 확인)' : '자동 가능(자율 실행)'}</span>
-            <span class="ob-chip indigo">우선순위 · ${esc(d.priority)}</span>
-            ${d.milestone ? `<span class="ob-chip">마일스톤 · ${esc(truncText(d.milestone.title || d.milestone.milestone_id, 24))}</span>` : ''}`;
-        }
+        refreshDraftChips();
         el.querySelectorAll('[data-ob-example]').forEach(b => {
           const ex = ONBOARDING_EXAMPLES.find(x => x.id === b.dataset.obExample);
           b.setAttribute('aria-pressed', ex && draftInp.value === ex.text ? 'true' : 'false');
@@ -443,6 +453,13 @@
         if (draftMsg) { draftMsg.textContent = ''; draftMsg.className = 'ob-inline-msg'; }
       });
     }
+
+    el.querySelectorAll('[data-ob-prio]').forEach(btn => btn.addEventListener('click', () => {
+      const code = btn.dataset.obPrio;
+      if (!Object.prototype.hasOwnProperty.call(OB_PRIORITY_LABELS, code)) return;
+      state.obDraftPriority = code;
+      refreshDraftChips();
+    }));
 
     el.querySelectorAll('[data-ob-example]').forEach(btn => btn.addEventListener('click', () => {
       const ex = ONBOARDING_EXAMPLES.find(x => x.id === btn.dataset.obExample);
@@ -487,7 +504,8 @@
           });
           obDraftIdemKey = makeIdempotencyKey();
           state.obDraftText = '';
-          toast(`과제가 등록되었습니다 (${d.priority} · ${d.area ? d.area.name : '기본'})`, 'ok');
+          state.obDraftPriority = 'P1';
+          toast(`과제가 등록되었습니다 (${OB_PRIORITY_LABELS[d.priority] || d.priority} · ${d.area ? d.area.name : '기본'})`, 'ok');
           await refreshAll();
           renderOnboardingHome(el);
         } catch (err) {
