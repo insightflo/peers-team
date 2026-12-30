@@ -261,7 +261,7 @@ class ProjectsCrudTest(unittest.TestCase):
 
             pt_sum = by_id["peers-team"]["summary"]
             self.assertEqual(pt_sum["milestone_count"], 1)
-            self.assertEqual(pt_sum["area_count"], 1)
+            self.assertEqual(pt_sum["area_count"], 2)
             self.assertEqual(pt_sum["task_total"], 2)
             self.assertEqual(pt_sum["task_done"], 1)
             self.assertEqual(pt_sum["task_running"], 1)
@@ -295,7 +295,7 @@ class ProjectsCrudTest(unittest.TestCase):
             st, pt_areas, _ = self._request("GET", "/api/areas?project_id=peers-team")
             self.assertEqual(st, 200)
             assert isinstance(pt_areas, dict)
-            self.assertEqual([a["area_id"] for a in pt_areas["areas"]], [pt_area_id])
+            self.assertEqual([a["area_id"] for a in pt_areas["areas"]], ["peers-team-all", pt_area_id])
 
             st, pt_tasks, _ = self._request("GET", "/api/tasks?project_id=peers-team")
             self.assertEqual(st, 200)

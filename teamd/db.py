@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -43,6 +44,10 @@ LIVE_WORK_WINDOW_MS = 10 * 60 * 1000
 MAX_CLOCK_SKEW_MS = 2 * 60 * 1000
 STUCK_ELIGIBLE_TASK_STATUSES = frozenset({"dispatched", "accepted", "running"})
 STALLED_ASSIGNMENT_MS = 60 * 60 * 1000
+DEFAULT_NO_PROGRESS_WARN_MIN = 30
+DEFAULT_NO_PROGRESS_INBOX_MIN = 120
+DEFAULT_AREA_NAME = "전체"
+DEFAULT_AREA_GLOBS = ["**"]
 VALID_PRIORITIES = frozenset({"P0", "P1", "P2"})
 VALID_THREAD_KINDS = frozenset({"risk", "agreement", "blocker", "decision"})
 VALID_THREAD_SEVERITIES = frozenset({"info", "warn", "critical"})
@@ -330,6 +335,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   merge_sha      TEXT,
   lease_until    INTEGER,
   last_heartbeat INTEGER,
+  last_progress_at INTEGER,
   reworks        INTEGER NOT NULL DEFAULT 0,
   close_reason   TEXT,
   created_by     TEXT NOT NULL,
@@ -423,6 +429,16 @@ CREATE INDEX IF NOT EXISTS idx_threads_project ON threads(project_id);
 CREATE INDEX IF NOT EXISTS idx_threads_area ON threads(area_id);
 CREATE INDEX IF NOT EXISTS idx_threads_status ON threads(status);
 CREATE INDEX IF NOT EXISTS idx_thread_comments_thread ON thread_comments(thread_id, created_at);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  scope         TEXT NOT NULL,
+  key           TEXT NOT NULL,
+  request_hash  TEXT NOT NULL,
+  status_code   INTEGER NOT NULL,
+  response_json TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  PRIMARY KEY (scope, key)
+);
 """
 
 
@@ -549,6 +565,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         ("target_head_host", "TEXT"),
         ("target_head_at", "INTEGER"),
         ("target_head_stage", "TEXT"),
+        ("last_progress_at", "INTEGER"),
     ):
         if col_name not in task_cols:
             conn.execute(f"ALTER TABLE tasks ADD COLUMN {col_name} {col_type}")
@@ -945,6 +962,9 @@ def create_project(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, 
                 ts,
             ),
         )
+        _ensure_default_all_area(
+            conn, project_id, default_branch=default_branch, ts=ts
+        )
 
     created = get_project(conn, project_id)
     assert created is not None
@@ -1294,6 +1314,65 @@ def _task_device_silent_info(
     return info["device_silent"], info["device_silent_minutes"]
 
 
+def _env_minutes(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+        return val if val > 0 else default
+    except ValueError:
+        return default
+
+
+def _task_no_progress_info(
+    status: str | None,
+    last_progress_at: int | str | None,
+    updated_at: int | str | None,
+    created_at: int | str | None,
+    now: int,
+    *,
+    assignee_kind: str | None = None,
+    assignee_person_id: str | None = None,
+    warn_min: int | None = None,
+) -> dict[str, Any]:
+    if (
+        _is_human_assignee_fields(assignee_kind, assignee_person_id)
+        or status not in STUCK_ELIGIBLE_TASK_STATUSES
+    ):
+        return {
+            "no_progress_minutes": None,
+            "no_progress": False,
+            "no_progress_reason": None,
+        }
+    anchor: int | None = None
+    for candidate in (last_progress_at, updated_at, created_at):
+        if candidate is not None and str(candidate).strip():
+            val = int(candidate)
+            if val > 0:
+                anchor = val
+                break
+    if anchor is None:
+        return {
+            "no_progress_minutes": None,
+            "no_progress": False,
+            "no_progress_reason": None,
+        }
+    threshold_min = (
+        warn_min
+        if warn_min is not None
+        else _env_minutes("TEAMD_NO_PROGRESS_WARN_MIN", DEFAULT_NO_PROGRESS_WARN_MIN)
+    )
+    elapsed_ms = max(0, now - anchor)
+    mins = elapsed_ms // _PRESENCE_MIN_MS
+    is_warn = mins >= threshold_min
+    return {
+        "no_progress_minutes": mins if is_warn else None,
+        "no_progress": is_warn,
+        "no_progress_reason": f"{mins}분째 소식 없음" if is_warn else None,
+    }
+
+
 def _enrich_task_row(row: sqlite3.Row, now: int | None = None) -> dict[str, Any]:
     d = dict(row)
     device_last_seen_at = d.pop("_assignee_device_last_seen_at", None)
@@ -1337,6 +1416,19 @@ def _enrich_task_row(row: sqlite3.Row, now: int | None = None) -> dict[str, Any]
     d["device_silent_minutes"] = pres_info["device_silent_minutes"]
     d["maybe_stuck"] = pres_info["maybe_stuck"]
     d["stuck_reason"] = pres_info["stuck_reason"]
+    d.setdefault("last_progress_at", None)
+    np_info = _task_no_progress_info(
+        d.get("status"),
+        d.get("last_progress_at"),
+        d.get("updated_at"),
+        d.get("created_at"),
+        current_ms,
+        assignee_kind=d.get("assignee_kind"),
+        assignee_person_id=d.get("assignee_person_id"),
+    )
+    d["no_progress_minutes"] = np_info["no_progress_minutes"]
+    d["no_progress"] = np_info["no_progress"]
+    d["no_progress_reason"] = np_info["no_progress_reason"]
     return d
 
 
@@ -2114,22 +2206,26 @@ def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
     if not title:
         raise ValueError("Task title is required.")
 
+    project_id = _non_empty_trimmed(data.get("project_id"))
     area_ref = (data.get("area_id") or "").strip()
     if not area_ref:
-        raise ValueError("area_id is required.")
-
-    project_id = data.get("project_id")
-    area = _resolve_area_row(conn, area_ref, project_id=project_id)
-    if area is None:
-        raise ValueError(f"Unknown area: {area_ref}")
-    if area["approved_by"] is None:
-        raise ValueError(
-            f"Area '{area['name']}' is not approved yet (approved_by IS NULL)."
-        )
-
-    project_id = project_id or area["project_id"]
-    if project_id != area["project_id"]:
-        raise ValueError("area_id does not belong to the specified project_id.")
+        target_project_id = project_id or _default_project_id(conn)
+        if not target_project_id:
+            raise ValueError("area_id is required when no project_id is available.")
+        with transaction(conn):
+            area = _ensure_default_all_area(conn, target_project_id)
+        project_id = target_project_id
+    else:
+        area = _resolve_area_row(conn, area_ref, project_id=project_id)
+        if area is None:
+            raise ValueError(f"Unknown area: {area_ref}")
+        if area["approved_by"] is None:
+            raise ValueError(
+                f"Area '{area['name']}' is not approved yet (approved_by IS NULL)."
+            )
+        project_id = project_id or area["project_id"]
+        if project_id != area["project_id"]:
+            raise ValueError("area_id does not belong to the specified project_id.")
 
     priority = data.get("priority") or "P1"
     if priority not in VALID_PRIORITIES:
@@ -2227,7 +2323,7 @@ def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
                 status, attempt, broker_msg_id, fork_id, fork_id_host, fork_id_at,
                 target_head, target_head_source, target_head_host, target_head_at,
                 target_head_stage,
-                branch, pr_number, merge_sha, lease_until, last_heartbeat, reworks,
+                branch, pr_number, merge_sha, lease_until, last_heartbeat, last_progress_at, reworks,
                 close_reason, created_by, created_at, updated_at
             ) VALUES (
                 ?, ?, ?, ?, ?,
@@ -2235,7 +2331,7 @@ def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
                 ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?
             )
             """,
@@ -2271,6 +2367,7 @@ def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
                 data.get("merge_sha"),
                 data.get("lease_until"),
                 data.get("last_heartbeat"),
+                ts,
                 int(data.get("reworks") or 0),
                 data.get("close_reason"),
                 created_by,
@@ -2672,6 +2769,8 @@ def update_task(
                 target_head_changed = True
 
         if changes or target_head_changed or target_head_audit is not None or cleared_fork:
+            if target_head_changed or target_head_audit is not None:
+                updates["last_progress_at"] = ts
             actor_clean = (actor or "human").strip() or "human"
             set_clauses = [f"{col} = ?" for col in updates]
             set_clauses.append("updated_at = ?")
@@ -2923,6 +3022,7 @@ def transition_task(
                 target_head_host = ?,
                 target_head_at = ?,
                 target_head_stage = ?,
+                last_progress_at = ?,
                 version = version + 1,
                 updated_at = ?
             WHERE task_id = ?
@@ -2944,6 +3044,7 @@ def transition_task(
                 effective_target_head_host,
                 effective_target_head_at,
                 effective_target_head_stage,
+                ts,
                 ts,
                 task_id,
             ),
@@ -3762,6 +3863,77 @@ def _derive_area_branch(name: str, area_id: str, existing_branches: set[str]) ->
     return f"area/{new_id('AREA-').lower()}"
 
 
+def _is_default_all_area(name: str | None, scope_globs: Any) -> bool:
+    if (name or "").strip() != DEFAULT_AREA_NAME:
+        return False
+    globs = (
+        _parse_json(scope_globs, [])
+        if not isinstance(scope_globs, list)
+        else scope_globs
+    )
+    return (
+        isinstance(globs, list)
+        and len(globs) == 1
+        and _normalize_glob(str(globs[0])) == "**"
+    )
+
+
+def _ensure_default_all_area(
+    conn: sqlite3.Connection,
+    project_id: str,
+    default_branch: str | None = None,
+    ts: int | None = None,
+) -> sqlite3.Row:
+    existing = conn.execute(
+        "SELECT * FROM areas WHERE project_id = ? AND name = ? LIMIT 1",
+        (project_id, DEFAULT_AREA_NAME),
+    ).fetchone()
+    if existing is not None:
+        return existing
+    proj = conn.execute(
+        "SELECT default_branch FROM projects WHERE project_id = ?",
+        (project_id,),
+    ).fetchone()
+    if proj is None:
+        raise ValueError(f"Unknown project_id: {project_id}")
+    branch = (default_branch or proj["default_branch"] or "main").strip() or "main"
+    now = now_ms() if ts is None else int(ts)
+    area_id = f"{project_id}-all"
+    if conn.execute("SELECT 1 FROM areas WHERE area_id = ?", (area_id,)).fetchone():
+        area_id = new_id("AREA-")
+    conn.execute(
+        """
+        INSERT INTO areas (
+            area_id, project_id, name, scope_globs, branch, branch_mode,
+            owner_host_id, base_commit, merge_order, branch_state,
+            head_sha, ahead_by, behind_by, open_pr_number, ci_status,
+            mergeable_state, area_violation, last_synced_at,
+            approved_by, approved_at, created_at
+        ) VALUES (
+            ?, ?, ?, ?, ?, 'direct',
+            NULL, 'HEAD', '[]', 'provisioned',
+            NULL, 0, 0, NULL, NULL,
+            NULL, 0, NULL,
+            'system', ?, ?
+        )
+        """,
+        (
+            area_id,
+            project_id,
+            DEFAULT_AREA_NAME,
+            json.dumps(DEFAULT_AREA_GLOBS, ensure_ascii=False),
+            branch,
+            now,
+            now,
+        ),
+    )
+    row = conn.execute(
+        "SELECT * FROM areas WHERE area_id = ?", (area_id,)
+    ).fetchone()
+    assert row is not None
+    return row
+
+
 def create_area(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
     name = (data.get("name") or "").strip()
     if not name:
@@ -3799,14 +3971,17 @@ def create_area(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
     existing_branches: set[str] = {
         str(ex["branch"]) for ex in existing_areas if ex["branch"]
     }
+    for ng in scope_globs:
+        norm_ng = _normalize_glob(ng)
+        if norm_ng in ("*", "**", "**/*"):
+            raise ValueError(f"Overly broad scope glob rejected: {ng}")
     for ex in existing_areas:
         if ex["name"] == name:
             raise ValueError(f"Area '{name}' already exists in project '{project_id}'.")
+        if _is_default_all_area(ex["name"], ex["scope_globs"]):
+            continue
         ex_globs = _parse_json(ex["scope_globs"], [])
         for ng in scope_globs:
-            norm_ng = _normalize_glob(ng)
-            if norm_ng in ("*", "**", "**/*"):
-                raise ValueError(f"Overly broad scope glob rejected: {ng}")
             for eg in ex_globs:
                 if globs_overlap(ng, eg):
                     raise ValueError(
@@ -4102,6 +4277,11 @@ def create_thread(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, A
                     ts,
                 ),
             )
+            if data.get("task_id"):
+                conn.execute(
+                    "UPDATE tasks SET last_progress_at = ? WHERE task_id = ?",
+                    (ts, data.get("task_id")),
+                )
 
     return get_thread_detail(conn, thread_id)["thread"]
 
@@ -4117,10 +4297,10 @@ def add_thread_comment(
     body_clean = (body or "").strip()
     if not body_clean:
         raise ValueError("Comment body is required.")
-    exists = conn.execute(
-        "SELECT 1 FROM threads WHERE thread_id = ?", (thread_id,)
+    thread_row = conn.execute(
+        "SELECT task_id FROM threads WHERE thread_id = ?", (thread_id,)
     ).fetchone()
-    if exists is None:
+    if thread_row is None:
         raise LookupError(f"Thread not found: {thread_id}")
 
     comment_id = new_id("CMT-")
@@ -4149,6 +4329,11 @@ def add_thread_comment(
             "UPDATE threads SET updated_at = ? WHERE thread_id = ?",
             (ts, thread_id),
         )
+        if thread_row["task_id"]:
+            conn.execute(
+                "UPDATE tasks SET last_progress_at = ? WHERE task_id = ?",
+                (ts, thread_row["task_id"]),
+            )
 
     return {
         "comment_id": comment_id,
@@ -4263,8 +4448,10 @@ def list_inbox(
     dev_cols = {
         r["name"] for r in conn.execute("PRAGMA table_info(devices)").fetchall()
     }
-    has_member_check = "person_id" in dev_cols and _table_exists(conn, "evidence")
-    member_check_exists = (
+    has_member_evidence_available = "person_id" in dev_cols and _table_exists(
+        conn, "evidence"
+    )
+    has_member_check_evidence_sql = (
         "EXISTS ("
         "SELECT 1 FROM evidence e "
         "JOIN devices d ON d.host_id = e.reporter_host_id "
@@ -4272,6 +4459,26 @@ def list_inbox(
         "AND e.reject_reason = 'member_check_pending' "
         "AND d.person_id IS NOT NULL"
         ")"
+        if has_member_evidence_available
+        else "0"
+    )
+    has_task_audit = _table_exists(conn, "task_audit")
+    latest_verifying_is_me_web_sql = (
+        "COALESCE(("
+        "SELECT json_extract(ta.detail, '$.via') "
+        "FROM task_audit ta "
+        "WHERE ta.task_id = t.task_id "
+        "AND ta.event = 'transition' "
+        "AND json_extract(ta.detail, '$.to') = 'verifying' "
+        "ORDER BY ta.seq DESC "
+        "LIMIT 1"
+        "), '') = 'me_web'"
+        if has_task_audit
+        else "0"
+    )
+    has_member_check = has_member_evidence_available or has_task_audit
+    member_check_cond = (
+        f"({has_member_check_evidence_sql} OR {latest_verifying_is_me_web_sql})"
     )
 
     area_name_rows = conn.execute("SELECT area_id, name FROM areas").fetchall()
@@ -4500,21 +4707,23 @@ def list_inbox(
             }
         )
 
-    # 5. member_check (verifying tasks carrying evidence from an invited member device)
+    # 5. member_check (verifying tasks carrying evidence from an invited member device,
+    # or marked done by an invited member via /me web "다 했어요")
     if has_member_check:
         member_check_rows = conn.execute(
             f"""
             SELECT t.*,
                    a.name AS area_name,
                    {assignee_name_expr},
-                   ms.title AS milestone_title
+                   ms.title AS milestone_title,
+                   CASE WHEN {has_member_check_evidence_sql} THEN 1 ELSE 0 END AS has_member_evidence
             FROM tasks t
             LEFT JOIN areas a ON a.area_id = t.area_id
             LEFT JOIN members m ON m.peer_id = t.assignee_id
             {people_join}
             LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
             WHERE t.status = 'verifying'
-              AND {member_check_exists} {proj_filter_t}
+              AND {member_check_cond} {proj_filter_t}
             """,
             params,
         ).fetchall()
@@ -4523,16 +4732,20 @@ def list_inbox(
                 continue
             area_label = t["area_name"] or t["area_id"]
             assignee = (t["assignee_name"] or "").strip() or "미배정"
+            has_member_evidence = bool(t["has_member_evidence"])
+            subtitle = (
+                f"영역: {area_label} · 담당: {assignee}"
+                " · 주인 컴퓨터의 검증 또는 확인이 필요합니다"
+                if has_member_evidence
+                else f"영역: {area_label} · 담당: {assignee} · {assignee}님이 다 했대요"
+            )
             items.append(
                 {
                     "id": f"inbox-member-check-{t['task_id']}",
                     "kind": "member_check",
                     "severity": "warn",
                     "title": f"팀원 검증 확인 대기: {t['title']}",
-                    "subtitle": (
-                        f"영역: {area_label} · 담당: {assignee}"
-                        " · 주인 컴퓨터의 검증 또는 확인이 필요합니다"
-                    ),
+                    "subtitle": subtitle,
                     "ref_id": t["task_id"],
                     "area_id": t["area_id"],
                     "area_name": area_label,
@@ -4553,7 +4766,7 @@ def list_inbox(
     # Imported here because state_machine imports this module at load time.
     from .state_machine import TTL_VERIFYING_MS
 
-    not_member_check_sql = f"AND NOT {member_check_exists}" if has_member_check else ""
+    not_member_check_sql = f"AND NOT {member_check_cond}" if has_member_check else ""
     overdue_rows = conn.execute(
         f"""
         SELECT t.*,
@@ -4737,6 +4950,88 @@ def list_inbox(
                     },
                 }
             )
+
+    # 8. no_progress (active non-human non-verifying non-blocked tasks past TEAMD_NO_PROGRESS_INBOX_MIN)
+    no_progress_inbox_min = _env_minutes(
+        "TEAMD_NO_PROGRESS_INBOX_MIN", DEFAULT_NO_PROGRESS_INBOX_MIN
+    )
+    has_last_progress_at = "last_progress_at" in task_cols
+    np_filters = [
+        "t.status IN ('dispatched', 'accepted', 'running')",
+    ]
+    if "assignee_kind" in task_cols:
+        np_filters.append("COALESCE(t.assignee_kind, 'agent') != 'human'")
+    if "assignee_person_id" in task_cols:
+        np_filters.append(
+            "(t.assignee_person_id IS NULL OR TRIM(t.assignee_person_id) = '')"
+        )
+    if "proposed_by_person_id" in task_cols and "approved_at" in task_cols:
+        np_filters.append(
+            "(t.proposed_by_person_id IS NULL OR t.approved_at IS NOT NULL)"
+        )
+    np_rows = conn.execute(
+        f"""
+        SELECT t.*,
+               a.name AS area_name,
+               {assignee_name_expr},
+               ms.title AS milestone_title
+        FROM tasks t
+        LEFT JOIN areas a ON a.area_id = t.area_id
+        LEFT JOIN members m ON m.peer_id = t.assignee_id
+        {people_join}
+        LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+        WHERE {' AND '.join(np_filters)} {proj_filter_t}
+        """,
+        params,
+    ).fetchall()
+    for t in np_rows:
+        tid = t["task_id"]
+        if not tid or tid in blocked_task_ids:
+            continue
+        raw_lp = t["last_progress_at"] if has_last_progress_at else None
+        anchor: int | None = None
+        for candidate in (raw_lp, t["updated_at"], t["created_at"]):
+            if candidate is not None and str(candidate).strip():
+                val = int(candidate)
+                if val > 0:
+                    anchor = val
+                    break
+        if anchor is None:
+            continue
+        elapsed_ms = max(0, current_ms - anchor)
+        mins = elapsed_ms // _PRESENCE_MIN_MS
+        if mins < no_progress_inbox_min:
+            continue
+        area_label = t["area_name"] or t["area_id"]
+        assignee = (t["assignee_name"] or "").strip() or (t["assignee_id"] or "미배정")
+        items.append(
+            {
+                "id": f"inbox-no-progress-{tid}",
+                "kind": "no_progress",
+                "severity": "warn",
+                "title": f"진행 소식 없음: {t['title']}",
+                "subtitle": f"{assignee} · 영역: {area_label} · {mins}분째 소식 없음",
+                "ref_id": tid,
+                "area_id": t["area_id"],
+                "area_name": area_label,
+                "created_at": anchor,
+                "task_id": tid,
+                "meta": {
+                    "milestone_id": t["milestone_id"],
+                    "milestone_title": t["milestone_title"],
+                    "affected_areas": [area_label] if area_label else [],
+                    "task_id": tid,
+                    "task_title": t["title"],
+                    "assignee_id": t["assignee_id"],
+                    "assignee_name": assignee,
+                    "no_progress_minutes": mins,
+                    "no_progress_reason": f"{mins}분째 소식 없음",
+                    "last_progress_at": anchor,
+                    "pr_number": t["pr_number"],
+                    "branch": t["branch"],
+                },
+            }
+        )
 
     items.sort(
         key=lambda x: (
@@ -5019,6 +5314,52 @@ def unregister_device(
     }
 
 
+def hash_idempotency_payload(payload: dict[str, Any]) -> str:
+    """Compute a deterministic SHA-256 hex digest for an idempotent request payload."""
+    clean = {k: v for k, v in payload.items() if k != "idempotency_key"}
+    encoded = json.dumps(
+        clean, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def get_idempotency_record(
+    conn: sqlite3.Connection, scope: str, key: str
+) -> dict[str, Any] | None:
+    row = conn.execute(
+        """
+        SELECT scope, key, request_hash, status_code, response_json, created_at
+        FROM idempotency_keys
+        WHERE scope = ? AND key = ?
+        """,
+        (scope, key),
+    ).fetchone()
+    if row is None:
+        return None
+    return dict(row)
+
+
+def store_idempotency_record(
+    conn: sqlite3.Connection,
+    scope: str,
+    key: str,
+    request_hash: str,
+    status_code: int,
+    response_obj: Any,
+    created_at: int | None = None,
+) -> None:
+    ts = now_ms() if created_at is None else int(created_at)
+    resp_json = json.dumps(response_obj, ensure_ascii=False)
+    conn.execute(
+        """
+        INSERT INTO idempotency_keys (
+            scope, key, request_hash, status_code, response_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (scope, key, request_hash, int(status_code), resp_json, ts),
+    )
+
+
 def get_overview(
     conn: sqlite3.Connection,
     project_id: str | None = None,
@@ -5108,6 +5449,8 @@ def get_overview(
         "blocked_task": sum(1 for i in inbox if i["kind"] == "blocked_task"),
         "merge_pr": sum(1 for i in inbox if i["kind"] == "merge_pr"),
         "check_task": sum(1 for i in inbox if i["kind"] == "check_task"),
+        "member_check": sum(1 for i in inbox if i["kind"] == "member_check"),
+        "no_progress": sum(1 for i in inbox if i["kind"] == "no_progress"),
         "stalled_assignment": sum(
             1 for i in inbox if i["kind"] == "stalled_assignment"
         ),

@@ -664,11 +664,12 @@ def ingest_evidence(
                     reworks = ?,
                     lease_until = ?,
                     target_head_stage = ?,
+                    last_progress_at = ?,
                     version = version + 1,
                     updated_at = ?
                 WHERE task_id = ?
                 """,
-                (new_status, new_reworks, new_lease, new_head_stage, ts, task_id),
+                (new_status, new_reworks, new_lease, new_head_stage, ts, ts, task_id),
             )
         conn.execute(
             """

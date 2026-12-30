@@ -299,6 +299,7 @@ def assign_task(
                 target_head_host = ?,
                 target_head_at = ?,
                 target_head_stage = ?,
+                last_progress_at = ?,
                 version = version + 1,
                 updated_at = ?
             WHERE task_id = ?
@@ -317,6 +318,7 @@ def assign_task(
                 effective_target_head_host,
                 effective_target_head_at,
                 effective_target_head_stage,
+                ts,
                 ts,
                 task_id,
             ),
@@ -460,6 +462,7 @@ def record_heartbeat(
                 new_fork_id_at = task["fork_id_at"]
 
             new_head = task["target_head"]
+            cur_head = new_head
             new_head_source = task["target_head_source"]
             new_head_host = task["target_head_host"]
             new_head_at = task["target_head_at"]
@@ -489,6 +492,9 @@ def record_heartbeat(
                 )
 
             new_lease = compute_lease_until(new_status, ts, task_kind=task_kind)
+            # Only advance last_progress_at on real status transition or target_head change,
+            # NOT on keep-alive heartbeats.
+            made_progress = (new_status != cur_status) or (new_head != cur_head)
             conn.execute(
                 """
                 UPDATE tasks
@@ -502,6 +508,7 @@ def record_heartbeat(
                     target_head_at = ?,
                     target_head_stage = ?,
                     last_heartbeat = ?,
+                    last_progress_at = CASE WHEN ? THEN ? ELSE last_progress_at END,
                     lease_until = ?,
                     updated_at = ?
                 WHERE task_id = ?
@@ -516,6 +523,8 @@ def record_heartbeat(
                     new_head_host,
                     new_head_at,
                     new_head_stage,
+                    ts,
+                    1 if made_progress else 0,
                     ts,
                     new_lease,
                     ts,

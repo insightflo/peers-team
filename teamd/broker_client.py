@@ -470,11 +470,12 @@ class BrokerClient:
                 SET status = 'dispatched',
                     broker_msg_id = ?,
                     lease_until = ?,
+                    last_progress_at = ?,
                     version = version + 1,
                     updated_at = ?
                 WHERE task_id = ?
                 """,
-                (broker_msg_id, lease_until, ts, task_id),
+                (broker_msg_id, lease_until, ts, ts, task_id),
             )
             conn.execute(
                 """
@@ -545,11 +546,12 @@ class BrokerClient:
                     UPDATE tasks
                     SET status = 'accepted',
                         lease_until = ?,
+                        last_progress_at = ?,
                         version = version + 1,
                         updated_at = ?
                     WHERE task_id = ? AND status = 'dispatched'
                     """,
-                    (lease_until, ts, task_id),
+                    (lease_until, ts, ts, task_id),
                 )
                 if cur.rowcount > 0:
                     conn.execute(
