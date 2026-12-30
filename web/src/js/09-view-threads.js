@@ -112,13 +112,463 @@
     const id = String(taskId || '').trim();
     if (!id) throw new Error('제안 정보를 찾을 수 없어요.');
     const closeReason = String(reason || '').trim() || '제안을 받지 않았어요';
-    await api(`/api/tasks/${encodeURIComponent(id)}/transition`, {
+    const r = await api(`/api/tasks/${encodeURIComponent(id)}/transition`, {
       method: 'POST',
       body: JSON.stringify({ status: 'cancelled', actor: 'human', close_reason: closeReason }),
     });
     const label = taskTitle || ((state.tasks || []).find(t => t && t.task_id === id)?.title) || '제안';
-    toast(`${truncText(label, 24)} 제안을 받지 않기로 했어요.`, 'ok');
+    toast(`'${truncText(label, 24)}' 제안을 받지 않기로 했어요 · 목록에서 뺐어요.`, 'ok', undoToastAction(r?._undoEntryId));
     await refreshAll();
+  }
+
+  // [8-04] / [8-05] / [8-07]: 확인할 일 질문형 인박스 · 보류(나중에) · 인라인 선택 · 결과 토스트
+  const INBOX_SNOOZE_KEY = 'pt.inbox.snoozed';
+
+  function loadInboxSnoozedLocal(nowMs = Date.now()) {
+    if (typeof hmGetInboxSnoozedMap === 'function') return hmGetInboxSnoozedMap(null, nowMs);
+    let parsed = {};
+    try {
+      const raw = localStorage.getItem(INBOX_SNOOZE_KEY);
+      parsed = raw ? JSON.parse(raw) : {};
+    } catch { parsed = {}; }
+    const out = {};
+    let pruned = false;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      Object.keys(parsed).forEach(k => {
+        const exp = Number(parsed[k]);
+        if (k && Number.isFinite(exp) && exp > nowMs) out[k] = exp;
+        else pruned = true;
+      });
+    }
+    if (pruned) {
+      try { localStorage.setItem(INBOX_SNOOZE_KEY, JSON.stringify(out)); } catch {}
+    }
+    return out;
+  }
+
+  function saveInboxSnoozedLocal(map) {
+    try { localStorage.setItem(INBOX_SNOOZE_KEY, JSON.stringify(map || {})); } catch {}
+  }
+
+  function computeInboxSnoozeExpiry(preset, nowMs = Date.now()) {
+    const now = new Date(nowMs);
+    if (preset === '1h') return nowMs + 3600000;
+    if (preset === 'tomorrow') {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0, 0);
+      return d.getTime();
+    }
+    if (preset === 'next_week') {
+      const day = now.getDay(); // 0=Sun..6=Sat
+      const daysUntilMon = ((8 - day) % 7) || 7;
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysUntilMon, 9, 0, 0, 0);
+      return d.getTime();
+    }
+    return nowMs + 3600000;
+  }
+
+  function formatSnoozeUntilKo(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    const d = new Date(n);
+    const now = new Date();
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
+      return `오늘 ${hh}:${mm}까지`;
+    }
+    const tom = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    if (d.getFullYear() === tom.getFullYear() && d.getMonth() === tom.getMonth() && d.getDate() === tom.getDate()) {
+      return `내일 ${hh}:${mm}까지`;
+    }
+    return `${d.getMonth() + 1}월 ${d.getDate()}일 ${hh}:${mm}까지`;
+  }
+
+  function syncInboxActionableBadges(actionableCount) {
+    const cnt = Math.max(0, Number.isFinite(Number(actionableCount)) ? Math.floor(Number(actionableCount)) : 0);
+    const tThr = document.getElementById('tabThreadBadge');
+    if (tThr) {
+      tThr.textContent = String(cnt);
+      tThr.className = `ft-badge ${cnt === 0 ? 'zero' : ''}`;
+    }
+    const topAlert = document.getElementById('topAlertCount');
+    if (topAlert) topAlert.textContent = String(cnt);
+    const alertChip = document.getElementById('topAlertChip');
+    if (alertChip) alertChip.className = `status-chip ${cnt > 0 ? 'warn' : 'is-zero-quiet'}`;
+  }
+
+  function countLinkedTasksForThread(threadId) {
+    const tid = String(threadId || '').trim();
+    if (!tid) return 0;
+    const thr = (state.threads || []).find(t => t && t.thread_id === tid);
+    const ids = new Set();
+    if (thr && thr.task_id) ids.add(String(thr.task_id).trim());
+    if (thr && thr.related_tasks) {
+      parseList(thr.related_tasks).forEach(x => { const s = String(x || '').trim(); if (s) ids.add(s); });
+    }
+    return ids.size;
+  }
+
+  async function resolveThreadWithFeedback(threadId, payload, choiceLabel = '') {
+    const tid = String(threadId || '').trim();
+    if (!tid) throw new Error('결정 항목을 찾을 수 없어요.');
+    const prevThr = (state.threads || []).find(x => x && x.thread_id === tid) || null;
+    const prevStatus = (prevThr && prevThr.status) || 'needs_human';
+    const prevWaitingOn = (prevThr && prevThr.waiting_on) || 'human';
+    const prevResolution = (prevThr && prevThr.resolution) || null;
+    await api(`/api/threads/${encodeURIComponent(tid)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const relCnt = countLinkedTasksForThread(tid);
+    const msg = relCnt > 0
+      ? `결정을 확정했어요 · 관련 할일 ${relCnt}건에 반영`
+      : (choiceLabel ? `결정을 확정했어요 · '${truncText(choiceLabel, 22)}' 선택` : '결정을 확정했어요');
+    toast(msg, 'ok', {
+      label: '되돌리기',
+      onClick: async () => {
+        try {
+          await api(`/api/threads/${encodeURIComponent(tid)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ status: prevStatus, waiting_on: prevWaitingOn, resolution: prevResolution }),
+          });
+          await ensureThreadDetail(tid, true);
+          toast('결정을 다시 열었어요.', 'info');
+          await refreshAll();
+        } catch (err) {
+          toast((err && err.message) || '되돌리지 못했어요.', 'err');
+        }
+      },
+    });
+  }
+
+  function extractInlineChoicesForInboxRow(row) {
+    if (!row || row.category !== 'decision' || row.waitingOnOthers) return [];
+    if (row.irreversible) return [];
+    const tid = String(row.targetId || '').trim();
+    const thr = tid ? (state.threads || []).find(x => x && x.thread_id === tid) : null;
+    if (thr) {
+      if (String(thr.severity || '').toLowerCase() === 'critical') return [];
+      if (String(thr.merge_danger_door || '').toLowerCase() === 'one-way') return [];
+    }
+    const rawOpts = Array.isArray(row.options) && row.options.length
+      ? row.options
+      : (typeof parseThreadOptions === 'function' && thr ? parseThreadOptions(thr) : []);
+    if (!rawOpts.length || rawOpts.length > 3) return [];
+    const irrRe = /(?:삭제|해지|배포|초기화|영구|되돌릴\s*수\s*없|파기|철회|delete|drop|reset|revoke|deploy|irreversible|one-way|force|destroy|purge)/i;
+    if (thr && irrRe.test(String(thr.title || ''))) return [];
+    const ok = rawOpts.every(o => o && o.label && o.label.length <= 22 && !irrRe.test(`${o.label} ${o.detail || ''}`));
+    return ok ? rawOpts : [];
+  }
+
+  function renderDecisionInboxListHtml(rows, opts = {}) {
+    const list = Array.isArray(rows) ? rows : [];
+    const listId = opts.id ? ` id="${esc(opts.id)}"` : '';
+    const isSnoozedList = Boolean(opts.isSnoozed);
+    const isWaitingList = Boolean(opts.isWaiting);
+    const resolveConflictTitle = cid => {
+      const hit = (state.tasks || []).find(t => t && t.task_id === cid);
+      return (hit && hit.title) ? hit.title : cid;
+    };
+    return `<div class="hm-inbox-list"${listId}>
+      ${list.map((row, idx) => {
+        const refKind = row.targetType === 'inflight' ? 'pr' : (row.targetType || 'task');
+        const refId = String(row.targetId || '').trim();
+        const inboxKindAttr = row.actions[0]?.inboxKind || (row.linkMeta ? 'link_unconfirmed' : (row.conflictMeta ? 'link_conflict' : ''));
+        const inlineChoices = (!isSnoozedList && !isWaitingList) ? extractInlineChoicesForInboxRow(row) : [];
+        const detailHtml = row.linkMeta
+          ? `<div class="hm-link-meta">
+              <span class="hm-link-field"><b>할일</b> ${row.linkMeta.taskId ? refHtml({ kind: 'task', id: row.linkMeta.taskId, label: row.linkMeta.taskTitle || '할일', cls: 'hm-link-task-link' }) : esc(row.linkMeta.taskTitle || '—')}${row.linkMeta.areaLabel ? ` <span class="muted">(${esc(row.linkMeta.areaLabel)})</span>` : ''}</span>
+              <span class="hm-link-field"><b>보낸 컴퓨터</b> ${row.linkMeta.reporterHostId ? refHtml({ kind: 'device', id: row.linkMeta.reporterHostId, label: row.linkMeta.reporterHostId, cls: 'hm-link-task-link' }) : '—'}</span>
+              <span class="hm-link-field"><b>커밋</b> ${row.linkMeta.targetHead ? `<code class="hm-link-code tabular-nums" title="${esc(row.linkMeta.targetHead)}">${esc(row.linkMeta.shortHead)}</code>` : '—'}</span>
+              <span class="hm-link-field"><b>fork_id</b> <code class="hm-link-code">${esc(row.linkMeta.forkId || '—')}</code></span>
+            </div>`
+          : row.conflictMeta
+            ? `<div class="hm-link-meta is-conflict">
+                <span class="hm-link-field"><b>fork_id</b> <code class="hm-link-code">${esc(row.conflictMeta.forkId || '—')}</code></span>
+                <span class="hm-link-field"><b>충돌 할일</b> ${row.conflictMeta.conflictingTaskIds.length
+                  ? row.conflictMeta.conflictingTaskIds.map(cid => refHtml({ kind: 'task', id: cid, label: resolveConflictTitle(cid), cls: 'hm-link-task-link' })).join(' ')
+                  : '—'}</span>
+              </div>`
+            : (refId
+              ? `<button type="button" class="btn xs ghost hm-inbox-reason pt-ref-block" data-ref="${esc(`${refKind}:${refId}`)}" style="padding:0;border:0;background:transparent;text-align:left;justify-content:flex-start;font-weight:400;color:var(--soft);min-height:0;height:auto">${esc(row.reason)}</button>`
+              : `<div class="hm-inbox-reason" data-noref="no-target" style="font-weight:400;color:var(--soft)">${esc(row.reason)}</div>`);
+        const areasList = Array.isArray(row.areas) ? row.areas.filter(Boolean) : [];
+        const metaChips = [];
+        if (areasList.length >= 2) metaChips.push(`<span class="badge" data-noref="impact-summary">영향: ${esc(areasList.join(', '))}</span>`);
+        else if (areasList.length === 1) {
+          const aName = areasList[0];
+          const realArea = (aName === '공용' || aName === '공통') ? null : (state.areas || []).find(x => x && (x.area_id === aName || x.name === aName));
+          if (realArea) metaChips.push(refHtml({ kind: 'area', id: realArea.area_id, label: aName, cls: 'badge' }));
+          else metaChips.push(`<span class="badge" data-noref="${esc(aName)}">${esc(aName)}</span>`);
+        }
+        if (isSnoozedList && row.snoozedUntil) {
+          metaChips.push(`<span class="badge" data-noref="snooze-until">${esc(formatSnoozeUntilKo(row.snoozedUntil))}</span>`);
+        } else if (row.waitAgeLabel) {
+          metaChips.push(`<span class="muted tabular-nums" data-noref="wait-age" style="font-size:11px">${esc(row.waitAgeLabel)}</span>`);
+        }
+        const titleHtml = refId
+          ? `<button type="button" class="btn xs ghost hm-inbox-title pt-ref-title" data-ref="${esc(`${refKind}:${refId}`)}" title="${esc(row.title)} 열기" style="padding:0;border:0;background:transparent;text-align:left;justify-content:flex-start;font-weight:700;color:var(--text);min-height:0;height:auto;max-width:100%">${esc(row.title)}</button>`
+          : `<div class="hm-inbox-title" title="${esc(row.title)}" data-noref="no-target" style="font-weight:700;color:var(--text)">${esc(row.title)}</div>`;
+        const inlineChoicesHtml = inlineChoices.length
+          ? `<div class="dec-inline-choices" role="group" aria-label="${esc(`${row.title} 바로 선택`)}" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+              ${inlineChoices.map(o => `<button type="button" class="btn sm${o.recommended ? ' primary' : ''}" data-dec-inline-opt="${esc(o.id)}" data-dec-opt-label="${esc(o.label)}" data-dec-thread-id="${esc(refId)}" title="${esc(o.detail || o.label)}">${esc(o.label)}${o.recommended ? ' · 추천' : ''}</button>`).join('')}
+            </div>`
+          : '';
+        const actionBtnsHtml = isSnoozedList
+          ? `<button type="button" class="btn sm" data-dec-unsnooze="${esc(row.key)}">지금 보기</button>`
+          : `${row.actions.map(act => {
+              const useDecAct = act.action === 'approve' || act.action === 'close' || act.action === 'approve_member_done';
+              const attrName = useDecAct ? 'data-dec-act' : 'data-hm-act';
+              if (inlineChoices.length && act.action === 'decide') {
+                return `<button type="button" class="btn sm ghost" ${attrName}="${esc(act.action)}" data-hm-target-type="${esc(act.targetType)}" data-hm-target-id="${esc(act.targetId)}" data-hm-evidence-id="${esc(act.evidenceId || '')}" data-hm-inbox-kind="${esc(act.inboxKind || '')}" data-hm-proj="${esc(row.projectId || '')}">자세히</button>`;
+              }
+              return `<button type="button" class="btn sm ${act.primary ? 'primary' : ''}" ${attrName}="${esc(act.action)}" data-hm-target-type="${esc(act.targetType)}" data-hm-target-id="${esc(act.targetId)}" data-hm-evidence-id="${esc(act.evidenceId || '')}" data-hm-inbox-kind="${esc(act.inboxKind || '')}" data-hm-proj="${esc(row.projectId || '')}" aria-label="${esc(`${row.title} ${act.label}`)}">${esc(act.label)}</button>`;
+            }).join('')}
+            <div class="dec-snooze-wrap" style="position:relative;display:inline-flex">
+              <button type="button" class="btn sm ghost" data-dec-snooze-btn="${esc(row.key)}" aria-haspopup="menu" aria-expanded="false" aria-label="${esc(`${row.title} 나중에 보기`)}">나중에</button>
+              <div class="dec-snooze-menu" role="menu" aria-label="언제 다시 볼까요?" hidden style="position:absolute;right:0;top:calc(100% + 4px);z-index:40;min-width:132px;background:var(--panel, var(--surface));border:1px solid var(--border);border-radius:8px;padding:4px;box-shadow:0 8px 24px rgba(0,0,0,0.16);display:flex;flex-direction:column;gap:2px">
+                <button type="button" class="btn sm ghost" role="menuitem" data-dec-snooze-pick="1h" data-dec-snooze-key="${esc(row.key)}" style="justify-content:flex-start;width:100%">1시간 뒤</button>
+                <button type="button" class="btn sm ghost" role="menuitem" data-dec-snooze-pick="tomorrow" data-dec-snooze-key="${esc(row.key)}" style="justify-content:flex-start;width:100%">내일 아침</button>
+                <button type="button" class="btn sm ghost" role="menuitem" data-dec-snooze-pick="next_week" data-dec-snooze-key="${esc(row.key)}" style="justify-content:flex-start;width:100%">다음 주</button>
+              </div>
+            </div>`;
+        return `
+        <div class="hm-inbox-item" data-hm-row="${idx}" data-hm-key="${esc(row.key)}" data-hm-target-id="${esc(refId)}" data-hm-target-type="${esc(row.targetType)}" data-hm-inbox-kind="${esc(inboxKindAttr)}">
+          <div class="hm-inbox-row"${isWaitingList ? ' style="opacity:0.78"' : ''}>
+            <span class="hm-kind-pill tone-${esc(isWaitingList ? 'muted' : row.tone)}" data-noref="status-label">${esc(row.kindLabel)}</span>
+            <div class="hm-inbox-copy">
+              ${titleHtml}
+              ${detailHtml}
+              ${metaChips.length ? `<div class="hm-inbox-meta" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:4px">${metaChips.join('')}</div>` : ''}
+              ${inlineChoicesHtml}
+            </div>
+            <div class="hm-inbox-acts">${actionBtnsHtml}</div>
+          </div>
+          <div class="hm-inline-slot" hidden></div>
+          <div class="hm-row-err" role="alert" hidden></div>
+        </div>`;
+      }).join('')}
+    </div>`;
+  }
+
+  function bindDecisionInboxEnhancements(el) {
+    if (!el) return;
+    const closeAllSnoozeMenus = (restoreBtn = null) => {
+      el.querySelectorAll('.dec-snooze-menu').forEach(m => { m.hidden = true; });
+      el.querySelectorAll('[data-dec-snooze-btn]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+      if (restoreBtn && restoreBtn.isConnected) {
+        try { restoreBtn.focus(); } catch {}
+      }
+    };
+
+    // 1. Toggle snooze menu per row
+    el.querySelectorAll('[data-dec-snooze-btn]').forEach(btn => btn.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const wrap = btn.closest('.dec-snooze-wrap');
+      const menu = wrap ? wrap.querySelector('.dec-snooze-menu') : null;
+      if (!menu) return;
+      const wasOpen = !menu.hidden;
+      closeAllSnoozeMenus();
+      if (!wasOpen) {
+        menu.hidden = false;
+        btn.setAttribute('aria-expanded', 'true');
+        menu.querySelector('[role="menuitem"]')?.focus();
+      }
+    }));
+    el.querySelectorAll('.dec-snooze-menu').forEach(menu => menu.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        const trigger = menu.closest('.dec-snooze-wrap')?.querySelector('[data-dec-snooze-btn]');
+        closeAllSnoozeMenus(trigger);
+      }
+    }));
+    if (!el._decSnoozeOutsideBound) {
+      el._decSnoozeOutsideBound = true;
+      document.addEventListener('click', ev => {
+        if (!ev.target || typeof ev.target.closest !== 'function') return;
+        if (!ev.target.closest('.dec-snooze-wrap')) {
+          document.querySelectorAll('.dec-snooze-menu').forEach(m => { m.hidden = true; });
+          document.querySelectorAll('[data-dec-snooze-btn]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+        }
+      });
+    }
+
+    // 2. Pick snooze duration (saved in localStorage pt.inbox.snoozed)
+    el.querySelectorAll('[data-dec-snooze-pick]').forEach(btn => btn.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const key = btn.dataset.decSnoozeKey || '';
+      const preset = btn.dataset.decSnoozePick || '1h';
+      const label = preset === 'tomorrow' ? '내일 아침' : (preset === 'next_week' ? '다음 주' : '1시간 뒤');
+      if (!key) return;
+      const map = loadInboxSnoozedLocal();
+      const prevExp = map[key];
+      map[key] = computeInboxSnoozeExpiry(preset);
+      saveInboxSnoozedLocal(map);
+      closeAllSnoozeMenus();
+      toast(`${label}에 다시 알려 드릴게요.`, 'ok', {
+        label: '되돌리기',
+        onClick: () => {
+          const cur = loadInboxSnoozedLocal();
+          if (prevExp) cur[key] = prevExp;
+          else delete cur[key];
+          saveInboxSnoozedLocal(cur);
+          toast('미루기를 취소했어요.', 'info');
+          if (state.tab === 'threads') renderThreadsView(document.getElementById('mainView'));
+        },
+      });
+      renderThreadsView(el);
+    }));
+
+    // 3. Unsnooze item
+    el.querySelectorAll('[data-dec-unsnooze]').forEach(btn => btn.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const key = btn.dataset.decUnsnooze || '';
+      if (!key) return;
+      const map = loadInboxSnoozedLocal();
+      if (Object.prototype.hasOwnProperty.call(map, key)) {
+        delete map[key];
+        saveInboxSnoozedLocal(map);
+      }
+      toast('다시 확인할 일에 올렸어요.', 'ok');
+      renderThreadsView(el);
+    }));
+
+    // 4. Empty state toggle for viewing snoozed items
+    el.querySelector('#btnToggleSnoozedInbox')?.addEventListener('click', () => {
+      state._showSnoozedInbox = !state._showSnoozedInbox;
+      renderThreadsView(el);
+    });
+
+    // 5. Inline short choice buttons for reversible decisions ([8-04] + [8-07])
+    el.querySelectorAll('[data-dec-inline-opt]').forEach(btn => btn.addEventListener('click', async e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const threadId = btn.dataset.decThreadId || '';
+      const optId = btn.dataset.decInlineOpt || '';
+      const optLabel = btn.dataset.decOptLabel || optId;
+      if (!threadId || !optId) return;
+      const group = btn.closest('.dec-inline-choices');
+      const groupBtns = group ? Array.from(group.querySelectorAll('button')) : [btn];
+      groupBtns.forEach(b => { b.disabled = true; });
+      const origTxt = btn.textContent;
+      btn.textContent = '확정 중…';
+      try {
+        await resolveThreadWithFeedback(threadId, {
+          selected_option_id: optId,
+          selected_option_label: optLabel,
+          resolution: `[선택 확정] ${optLabel}`,
+          decided_by: 'human',
+        }, optLabel);
+        await ensureThreadDetail(threadId, true);
+        await refreshAll();
+      } catch (err) {
+        toast((err && err.message) || '결정 확정에 실패했어요.', 'err');
+        groupBtns.forEach(b => { b.disabled = false; });
+        btn.textContent = origTxt;
+      }
+    }));
+
+    // 6. Custom-handled actions with upgraded [8-07] toasts (no double-firing bindUnifiedInboxActions)
+    el.querySelectorAll('[data-dec-act]').forEach(btn => btn.addEventListener('click', async e => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (btn.disabled) return;
+      const act = btn.dataset.decAct;
+      const targetType = btn.dataset.hmTargetType || '';
+      const targetId = btn.dataset.hmTargetId || '';
+      const inboxKind = btn.dataset.hmInboxKind || '';
+      const itemEl = btn.closest('.hm-inbox-item');
+      const errEl = itemEl ? itemEl.querySelector('.hm-row-err') : null;
+      if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
+      const idemKey = btn.dataset.idemKey || (btn.dataset.idemKey = makeIdempotencyKey());
+      btn.disabled = true;
+      btn.setAttribute('aria-busy', 'true');
+      try {
+        if (act === 'approve') {
+          if (targetType === 'area' || inboxKind === 'area_approval') {
+            await api(`/api/areas/${encodeURIComponent(targetId)}/approve`, {
+              method: 'POST',
+              headers: idempotencyHeaders(idemKey),
+              body: JSON.stringify({ approved_by: 'human' }),
+            });
+            clearRejectedAreaLocal(targetId);
+            const areaObj = (state.areas || []).find(a => a && a.area_id === targetId);
+            const unassigned = (state.tasks || []).filter(t => t && t.area_id === targetId && !t.assignee_id && !t.assignee_person_id && t.status !== 'done' && t.status !== 'cancelled');
+            if (unassigned.length > 0) {
+              toast(`승인했어요 · 할일 담당자가 아직 없어요 (${unassigned.length}건)`, 'ok', {
+                label: '맡기기',
+                onClick: async () => { await openTaskInspector(unassigned[0], { fromTab: 'threads', keepTab: true }); },
+              });
+            } else {
+              toast(`승인했어요 · '${(areaObj && areaObj.name) || '새 영역'}'에서 작업을 이어갈 수 있어요`, 'ok');
+            }
+          } else {
+            await api(`/api/tasks/${encodeURIComponent(targetId)}/approve-proposal`, {
+              method: 'POST',
+              headers: idempotencyHeaders(idemKey),
+              body: JSON.stringify({}),
+            });
+            const tk = (state.tasks || []).find(t => t && t.task_id === targetId);
+            const needsOwner = tk && !tk.assignee_id && !tk.assignee_person_id;
+            if (needsOwner) {
+              toast('제안을 받았어요 · 할일 담당자가 아직 없어요', 'ok', {
+                label: '맡기기',
+                onClick: async () => { await openTaskInspector(tk, { fromTab: 'threads', keepTab: true }); },
+              });
+            } else {
+              toast(`제안을 받았어요 · '${truncText((tk && tk.title) || '할일', 20)}' 목록에 올렸어요`, 'ok');
+            }
+          }
+          delete btn.dataset.idemKey;
+          await refreshAll();
+        } else if (act === 'close') {
+          const tk = (state.tasks || []).find(t => t && t.task_id === targetId);
+          const r = await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
+            method: 'POST',
+            headers: idempotencyHeaders(idemKey),
+            body: JSON.stringify({ status: 'done', actor: 'human' }),
+          });
+          delete btn.dataset.idemKey;
+          toast(`마감했어요 · '${truncText((tk && tk.title) || '할일', 20)}' 완료로 옮겼어요`, 'ok', undoToastAction(r?._undoEntryId));
+          await refreshAll();
+        } else if (act === 'approve_member_done') {
+          await api(`/api/tasks/${encodeURIComponent(targetId)}/member-check/approve`, {
+            method: 'POST',
+            headers: idempotencyHeaders(idemKey),
+            body: JSON.stringify({}),
+          });
+          delete btn.dataset.idemKey;
+          const tk = (state.tasks || []).find(t => t && t.task_id === targetId);
+          toast(`확인했어요 · '${truncText((tk && tk.title) || '할일', 20)}' 완료로 옮겼어요`, 'ok', {
+            label: '되돌리기',
+            onClick: async () => {
+              try {
+                await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
+                  method: 'POST',
+                  body: JSON.stringify({ status: 'verifying', actor: 'human' }),
+                });
+                toast('완료 처리를 되돌렸어요.', 'info');
+                await refreshAll();
+              } catch (e2) { toast((e2 && e2.message) || '되돌리지 못했어요.', 'err'); }
+            },
+          });
+          await refreshAll();
+        }
+      } catch (err) {
+        const msg = (err && err.message) ? err.message : '처리에 실패했어요.';
+        if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
+        toast(msg, 'err');
+      } finally {
+        if (btn.isConnected) {
+          btn.disabled = false;
+          btn.removeAttribute('aria-busy');
+        }
+      }
+    }));
   }
 
   async function openRefKeepTab(ref, opts = {}) {
@@ -1497,16 +1947,43 @@
     renderPreservingScroll(el, () => {
     const homeModel = (typeof buildCurrentHomeModel === 'function')
       ? buildCurrentHomeModel(Date.now())
-      : { inboxItems: [], kpiMap: { inboxCount: 0 }, inboxHasData: false };
-    const inboxItems = Array.isArray(homeModel.inboxItems) ? homeModel.inboxItems : [];
-    const inboxCount = (homeModel.kpiMap && homeModel.kpiMap.inboxCount !== null)
-      ? homeModel.kpiMap.inboxCount
-      : inboxItems.length;
+      : { inboxItems: [], actionableInboxItems: [], waitingOnOthersItems: [], snoozedInboxItems: [], kpiMap: { inboxCount: 0 }, inboxHasData: false };
+    const allInboxItems = Array.isArray(homeModel.inboxItems) ? homeModel.inboxItems : [];
+    const snoozedMap = loadInboxSnoozedLocal();
+    const actionableItems = Array.isArray(homeModel.actionableInboxItems)
+      ? homeModel.actionableInboxItems
+      : allInboxItems.filter(it => !it.waitingOnOthers && !snoozedMap[it.key]);
+    const waitingItems = Array.isArray(homeModel.waitingOnOthersItems)
+      ? homeModel.waitingOnOthersItems
+      : allInboxItems.filter(it => it.waitingOnOthers && !snoozedMap[it.key]);
+    const snoozedItems = Array.isArray(homeModel.snoozedInboxItems)
+      ? homeModel.snoozedInboxItems
+      : allInboxItems.filter(it => Boolean(snoozedMap[it.key]));
+    const inboxCount = actionableItems.length;
+    syncInboxActionableBadges(inboxCount);
     if (el) el.classList.toggle('mob-in-room-detail', curPane === 'detail');
+
+    const waitingFoldHtml = waitingItems.length > 0
+      ? `<details class="hm-waiting-fold" style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px">
+          <summary data-noref="section-count" style="cursor:pointer;font-size:12.5px;color:var(--soft);font-weight:600;padding:4px 2px">다른 사람 기다림 ${waitingItems.length}</summary>
+          <div style="margin-top:6px">
+            ${renderDecisionInboxListHtml(waitingItems, { id: 'decisionWaitingList', isWaiting: true })}
+          </div>
+        </details>`
+      : '';
+
+    const snoozedFoldHtml = (snoozedItems.length > 0 && actionableItems.length > 0)
+      ? `<details class="hm-snoozed-fold" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">
+          <summary data-noref="section-count" style="cursor:pointer;font-size:12px;color:var(--soft);padding:4px 2px">나중에 볼 일 ${snoozedItems.length}</summary>
+          <div style="margin-top:6px">
+            ${renderDecisionInboxListHtml(snoozedItems, { id: 'decisionSnoozedList', isSnoozed: true })}
+          </div>
+        </details>`
+      : '';
 
     const bodyHtml = isRoomMode
       ? renderThreadsRoomHtml()
-      : (inboxItems.length > 0
+      : (actionableItems.length > 0
         ? `<section class="hm-inbox" aria-label="확인할 일 전체 목록">
             <div class="hm-inbox-head">
               <div class="hm-inbox-head-left">
@@ -1515,13 +1992,21 @@
               </div>
               <span class="muted" style="font-size:12px">급한 것이 위에 있어요</span>
             </div>
-            ${renderUnifiedInboxListHtml(inboxItems, { id: 'decisionInboxList', showMeta: true })}
+            ${renderDecisionInboxListHtml(actionableItems, { id: 'decisionInboxList' })}
+            ${waitingFoldHtml}
+            ${snoozedFoldHtml}
           </section>`
         : `<section class="hm-inbox" aria-label="확인할 일">
-            <div class="hm-inbox-empty">
-              <p>지금 확인할 일이 없어요.</p>
-              <button type="button" class="btn sm primary" data-thmode="room">대화 보기</button>
+            <div class="hm-inbox-empty" style="text-align:center;padding:28px 16px;display:flex;flex-direction:column;align-items:center;gap:10px">
+              <p style="margin:0;font-size:15px;font-weight:700;color:var(--text)">모두 봤어요</p>
+              <span class="muted" style="font-size:12.5px">${snoozedItems.length > 0 ? `나중에 보기로 미룬 항목이 ${snoozedItems.length}건 있어요.` : '지금 바로 정할 일이 남아 있지 않아요.'}</span>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+                ${snoozedItems.length > 0 ? `<button type="button" class="btn sm" id="btnToggleSnoozedInbox" aria-expanded="${state._showSnoozedInbox ? 'true' : 'false'}">${state._showSnoozedInbox ? '나중에 볼 일 숨기기' : `나중에 볼 일 ${snoozedItems.length}개 보기`}</button>` : ''}
+                <button type="button" class="btn sm primary" data-thmode="room">대화 보기</button>
+              </div>
             </div>
+            ${(snoozedItems.length > 0 && state._showSnoozedInbox) ? `<div style="margin-top:8px;border-top:1px solid var(--border);padding-top:8px">${renderDecisionInboxListHtml(snoozedItems, { id: 'decisionSnoozedEmptyList', isSnoozed: true })}</div>` : ''}
+            ${waitingFoldHtml}
           </section>`);
 
     const roomListCnt = (state.threads || []).filter(t => matchSearch(t.thread_id, t.title, t.area_name, t.task_id)).length;
@@ -1562,6 +2047,7 @@
     el.querySelector('#btnEmptyNewChannel')?.addEventListener('click', openAddThreadModal);
 
     if (!isRoomMode) {
+      bindDecisionInboxEnhancements(el);
       bindUnifiedInboxActions(el, { stayOnInbox: true });
     }
 
@@ -1816,12 +2302,11 @@
         const tid = e.currentTarget.dataset.mobAdrTid;
         if (!tid) return;
         try {
-          await api(`/api/threads/${encodeURIComponent(tid)}/resolve`, {
-            method: 'POST',
-            body: JSON.stringify({ resolution: '모바일 대표(PM) 승인 확정', decided_by: 'human' })
+          await resolveThreadWithFeedback(tid, {
+            resolution: '모바일 대표(PM) 승인 확정',
+            decided_by: 'human',
           });
           await ensureThreadDetail(tid, true);
-          toast('승인 및 결정 확정되었습니다.', 'ok');
           await refreshAll();
         } catch (err) { toast(err.message, 'err'); }
       });
@@ -1997,19 +2482,15 @@
         const followup = Boolean(el.querySelector('#roomAdrFollowup')?.checked);
         const thr = state.threads.find(x => x.thread_id === state.activeThreadId);
         try {
-          await api(`/api/threads/${encodeURIComponent(state.activeThreadId)}/resolve`, {
-            method: 'POST',
-            body: JSON.stringify({
-              resolution: resTxt,
-              decided_by: 'human',
-              create_followup_task: followup,
-              followup_title: thr ? `[후속] ${thr.title}` : '[후속] 결정 실행',
-              followup_area_id: thr?.area_id || undefined
-            })
+          await resolveThreadWithFeedback(state.activeThreadId, {
+            resolution: resTxt,
+            decided_by: 'human',
+            create_followup_task: followup,
+            followup_title: thr ? `[후속] ${thr.title}` : '[후속] 결정 실행',
+            followup_area_id: thr?.area_id || undefined,
           });
           state.adrDrawerOpen = false;
           await ensureThreadDetail(state.activeThreadId, true);
-          toast('결정이 확정되어 공유되었습니다.', 'ok');
           await refreshAll();
         } catch (err) { toast(err.message, 'err'); }
       });
@@ -2041,7 +2522,15 @@
           if (kind === 'area_approval') {
             await api(`/api/areas/${encodeURIComponent(target)}/approve`, { method: 'POST', body: JSON.stringify({ approved_by: 'human' }) });
             clearRejectedAreaLocal(target);
-            toast('영역을 승인했어요.', 'ok');
+            const unassigned = (state.tasks || []).filter(t => t && t.area_id === target && !t.assignee_id && !t.assignee_person_id && t.status !== 'done' && t.status !== 'cancelled');
+            if (unassigned.length > 0) {
+              toast(`승인했어요 · 할일 담당자가 아직 없어요 (${unassigned.length}건)`, 'ok', {
+                label: '맡기기',
+                onClick: async () => { await openTaskInspector(unassigned[0], { fromTab: 'threads', keepTab: true }); },
+              });
+            } else {
+              toast('영역을 승인했어요 · 작업을 이어갈 수 있어요.', 'ok');
+            }
           } else if (kind === 'blocked_task' && typeof openUnblockModal === 'function') {
             const bt = (state.tasks || []).find(x => x && x.task_id === target) || { task_id: target };
             openUnblockModal(bt, {
@@ -2051,10 +2540,20 @@
           } else if (kind === 'merge_pr' || kind === 'blocked_task') {
             const nextSt = kind === 'merge_pr' ? 'done' : 'running';
             const r = await api(`/api/tasks/${encodeURIComponent(target)}/transition`, { method: 'POST', body: JSON.stringify({ status: nextSt, actor: 'human' }) });
-            toast(`${fmtHumanId(target, 'task')} 승인 처리되었습니다 (${nextSt}).`, 'ok', undoToastAction(r?._undoEntryId));
+            const tk = (state.tasks || []).find(x => x && x.task_id === target);
+            const lbl = truncText((tk && tk.title) || '할일', 20);
+            toast(nextSt === 'done' ? `승인했어요 · '${lbl}' 완료로 옮겼어요` : `막힘을 풀었어요 · '${lbl}' 다시 움직여요`, 'ok', undoToastAction(r?._undoEntryId));
           } else if (kind === 'task_proposal') {
             await api(`/api/tasks/${encodeURIComponent(target)}/approve-proposal`, { method: 'POST', body: JSON.stringify({}) });
-            toast('제안을 받았어요.', 'ok');
+            const tk = (state.tasks || []).find(x => x && x.task_id === target);
+            if (tk && !tk.assignee_id && !tk.assignee_person_id) {
+              toast('제안을 받았어요 · 할일 담당자가 아직 없어요', 'ok', {
+                label: '맡기기',
+                onClick: async () => { await openTaskInspector(tk, { fromTab: 'threads', keepTab: true }); },
+              });
+            } else {
+              toast('제안을 받았어요 · 진행 목록에 올렸어요.', 'ok');
+            }
           } else if (kind === 'member_check') {
             if (e.currentTarget.dataset.meDone === '1') {
               const btnEl = e.currentTarget;
@@ -2063,7 +2562,20 @@
                   method: 'POST',
                   body: JSON.stringify({})
                 });
-                toast('확인했어요.', 'ok');
+                const tk = (state.tasks || []).find(x => x && x.task_id === target);
+                toast(`확인했어요 · '${truncText((tk && tk.title) || '할일', 20)}' 완료로 옮겼어요`, 'ok', {
+                  label: '되돌리기',
+                  onClick: async () => {
+                    try {
+                      await api(`/api/tasks/${encodeURIComponent(target)}/transition`, {
+                        method: 'POST',
+                        body: JSON.stringify({ status: 'verifying', actor: 'human' }),
+                      });
+                      toast('완료 처리를 되돌렸어요.', 'info');
+                      await refreshAll();
+                    } catch (e2) { toast((e2 && e2.message) || '되돌리지 못했어요.', 'err'); }
+                  },
+                });
               };
               if (typeof runWithSubmitGuard === 'function') await runWithSubmitGuard(btnEl, doApprove, { busyLabel: '처리하는 중…' });
               else await doApprove();
@@ -2077,6 +2589,7 @@
             }
           } else if (kind === 'thread_resolve') {
             const selectedOpt = el.querySelector('#inlineWaitCard input[name="dbriefOpt"]:checked');
+            const choiceLbl = selectedOpt ? (selectedOpt.dataset.optLabel || selectedOpt.value) : '';
             const payload = selectedOpt
               ? {
                   selected_option_id: selectedOpt.value,
@@ -2085,11 +2598,7 @@
                   decided_by: 'human'
                 }
               : { resolution: '대표(PM) 인라인 승인 확정 — 제안안대로 진행', decided_by: 'human' };
-            await api(`/api/threads/${encodeURIComponent(target)}/resolve`, {
-              method: 'POST',
-              body: JSON.stringify(payload)
-            });
-            toast(selectedOpt ? '선택한 안으로 확정되었습니다.' : '안건이 승인·확정되었습니다.', 'ok');
+            await resolveThreadWithFeedback(target, payload, choiceLbl);
           }
           await ensureThreadDetail(state.activeThreadId, true);
           await refreshAll();

@@ -247,6 +247,83 @@
     return Boolean(Object.prototype.hasOwnProperty.call(rejectedMap, id) && rejectedMap[id]);
   }
 
+  function hmGetInboxSnoozedMap(explicit, nowMs = Date.now()) {
+    let raw = null;
+    if (explicit && typeof explicit === 'object' && !Array.isArray(explicit)) {
+      raw = explicit;
+    } else {
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage) {
+          const txt = localStorage.getItem('pt.inbox.snoozed');
+          if (txt) raw = JSON.parse(txt);
+        }
+      } catch {}
+    }
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+    Object.keys(raw).forEach(k => {
+      const exp = Number(raw[k]);
+      if (k && Number.isFinite(exp) && exp > now) out[k] = exp;
+    });
+    return out;
+  }
+
+  function hmIsInboxSnoozed(key, snoozedMap, nowMs = Date.now()) {
+    const k = String(key || '').trim();
+    if (!k || !snoozedMap || typeof snoozedMap !== 'object') return false;
+    const exp = Number(snoozedMap[k]);
+    return Number.isFinite(exp) && exp > (Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now());
+  }
+
+  function hmParseThreadShortOptions(thr) {
+    if (!thr || typeof thr !== 'object') return [];
+    let raw = thr.options_json ?? thr.options;
+    if (typeof raw === 'string') {
+      try { raw = JSON.parse(raw); } catch { raw = []; }
+    }
+    if (!Array.isArray(raw)) return [];
+    return raw.map((o, idx) => {
+      if (typeof o === 'string') {
+        return { id: `opt${idx + 1}`, label: o.trim(), detail: '', recommended: false };
+      }
+      return {
+        id: String((o && (o.id || o.option_id)) || `opt${idx + 1}`).trim(),
+        label: String((o && (o.label || o.title || o.name)) || '').trim(),
+        detail: String((o && (o.detail || o.effect || o.impact || o.description)) || '').trim(),
+        recommended: Boolean(o && o.recommended),
+      };
+    }).filter(o => o.label);
+  }
+
+  function hmIsIrreversibleDecision(thr, options) {
+    if (!thr || typeof thr !== 'object') return false;
+    if (String(thr.severity || '').toLowerCase() === 'critical') return true;
+    if (String(thr.merge_danger_door || '').toLowerCase() === 'one-way') return true;
+    const irrRe = /(?:삭제|해지|배포|초기화|영구|되돌릴\s*수\s*없|파기|철회|delete|drop|reset|revoke|deploy|irreversible|one-way|force|destroy|purge)/i;
+    if (irrRe.test(String(thr.title || ''))) return true;
+    if (Array.isArray(options) && options.some(o => irrRe.test(`${o.label || ''} ${o.detail || ''}`))) return true;
+    return false;
+  }
+
+  function hmFormatQuestionTitle(kind, cleanTitle, extra = {}) {
+    const t = String(cleanTitle || '').trim();
+    if (kind === 'area_approval') {
+      return `새 영역 '${t || '새 영역'}'을 만들까요?`;
+    }
+    if (kind === 'blocked_task') {
+      return `막힌 '${t || '막힌 할일'}'을 풀어 줄까요?`;
+    }
+    if (kind === 'member_check_me_done') {
+      const mName = String(extra.memberName || '팀원').trim().replace(/님$/, '') || '팀원';
+      return `${mName}님이 다 했다고 해요. 확인할까요?`;
+    }
+    if (kind === 'no_progress') {
+      return `'${t || '할일'}'이 오래 소식이 없어요. 어떻게 할까요?`;
+    }
+    return t || '확인 필요';
+  }
+
   function hmTaskCountable(t) {
     return Boolean(t && !hmTaskCancelled(t.status) && !hmTaskUnapprovedProposal(t));
   }
@@ -652,6 +729,7 @@
       ? rawInbox.filter(it => it && (!scopePid || !it.project_id || String(it.project_id) === scopePid))
       : null;
     const rejectedAreasMap = hmGetRejectedAreasMap(opts.rejectedAreas);
+    const inboxSnoozedMap = hmGetInboxSnoozedMap(opts.snoozedInbox, nowMs);
 
     const countableTasks = scopedTasks ? scopedTasks.filter(t => hmTaskCountable(t)) : null;
     const remainingTasks = countableTasks ? countableTasks.filter(t => !hmTaskDone(t.status)) : null;
@@ -1646,6 +1724,12 @@
       if (!entry || !entry.key || seenKeys.has(entry.key)) return;
       seenKeys.add(entry.key);
       if (entry.keepTab === undefined) entry.keepTab = true;
+      if (entry.waitingOnOthers === undefined) {
+        entry.waitingOnOthers = entry.category === 'waiting_verify';
+      }
+      const snoozedExp = inboxSnoozedMap[entry.key];
+      entry.snoozedUntil = (Number.isFinite(snoozedExp) && snoozedExp > nowMs) ? snoozedExp : null;
+      entry.snoozed = Boolean(entry.snoozedUntil);
       queue.push(entry);
     };
 
@@ -1802,6 +1886,7 @@
           if (Array.isArray(it.linked_thread_ids)) it.linked_thread_ids.forEach(x => linkedBlockedThreadIds.add(String(x)));
           const wCnt = waitingCountFor(tid, it.waiting_count ?? meta.waiting_count);
           const reason = hmBlockedReasonText(it, linkedTask, wCnt, createdAt, it.subtitle);
+          const blkRawTitle = hmCleanTitle(meta.task_title || it.title, tid || '막힌 할일');
           pushItem({
             key: tid ? `task:${tid}` : `inbox:${it.id}`,
             category: 'blocked',
@@ -1813,7 +1898,8 @@
             areas,
             kindLabel: '막힘',
             tone: 'danger',
-            title: hmCleanTitle(meta.task_title || it.title, tid || '막힌 할일'),
+            rawTitle: blkRawTitle,
+            title: hmFormatQuestionTitle('blocked_task', blkRawTitle),
             reason,
             targetType: 'task',
             targetId: tid || String(it.ref_id || ''),
@@ -1926,20 +2012,23 @@
             || /다\s*했대요/.test(rawSub)
           );
           const memberDoneName = String(meta.member_name || '').trim();
-          const memberDoneLabel = isMeDone
-            ? (memberDoneName ? `${memberDoneName}님이 다 했대요` : (() => {
-              const m = rawSub.match(/([^\s·|]+)님이\s*다\s*했대요/);
-              return (m && m[1]) ? `${m[1]}님이 다 했대요` : '팀원이 다 했대요';
-            })())
-            : '';
+          const parsedMcName = memberDoneName || (() => {
+            const m = rawSub.match(/([^\s·|]+)님이\s*다\s*했대요/);
+            return (m && m[1]) ? m[1] : '팀원';
+          })();
+          const memberDoneLabel = isMeDone ? `${parsedMcName}님이 다 했대요` : '';
           const hasPr = hmHasPositivePrNumber(it.pr_number)
             || hmHasPositivePrNumber(meta.pr_number)
             || Boolean(linkedTask && hmHasPositivePrNumber(linkedTask.pr_number));
           const isVerified = Boolean(linkedTask && String(linkedTask.status || '').trim().toLowerCase() === 'verified');
           const canOneClickClose = !isMemberCheck && !hasPr && isVerified;
           const inspectTarget = hasPr ? 'inflight' : 'task';
-          const reason = isMeDone
-            ? memberDoneLabel
+          const mcRawTitle = hmCleanTitle(meta.task_title || it.title, tid || '확인 대기 할일');
+          const mcDisplayTitle = isMeDone
+            ? hmFormatQuestionTitle('member_check_me_done', mcRawTitle, { memberName: parsedMcName })
+            : mcRawTitle;
+          const mcReason = isMeDone
+            ? (mcRawTitle ? `${mcRawTitle} · ${memberDoneLabel}` : memberDoneLabel)
             : humanRowReason(
               it.subtitle,
               createdAt,
@@ -1969,8 +2058,9 @@
             areas,
             kindLabel: '확인 대기',
             tone: 'warn',
-            title: hmCleanTitle(meta.task_title || it.title, tid || '확인 대기 할일'),
-            reason,
+            rawTitle: mcRawTitle,
+            title: mcDisplayTitle,
+            reason: mcReason,
             targetType: inspectTarget,
             targetId: tid || String(it.ref_id || ''),
             projectId: projId || null,
@@ -1983,6 +2073,10 @@
             ...areas,
             ...(thrObj && thrObj.area_name ? [String(thrObj.area_name).trim()] : []),
           ].filter(Boolean)));
+          const thrWaitingRaw = String((thrObj && thrObj.waiting_on) || it.waiting_on || '').trim().toLowerCase();
+          const isWaitingOnOthers = thrWaitingRaw === 'external' || thrWaitingRaw === 'agent';
+          const thrOpts = hmParseThreadShortOptions(thrObj || it);
+          const isIrrev = hmIsIrreversibleDecision(thrObj || it, thrOpts);
           pushItem({
             key: thrId ? `thread:${thrId}` : `inbox:${it.id}`,
             category: 'decision',
@@ -1992,15 +2086,18 @@
             createdAt,
             waitAgeLabel,
             areas: thrAreas,
-            kindLabel: '결정 필요',
-            tone: 'warn',
+            kindLabel: isWaitingOnOthers ? '다른 사람 기다림' : '결정 필요',
+            tone: isWaitingOnOthers ? 'muted' : 'warn',
             title: hmCleanTitle(it.title, '결정 안건'),
-            reason: humanRowReason(it.subtitle, createdAt, '사람의 결정이 있어야 다음 단계로 가요.'),
+            reason: humanRowReason(it.subtitle, createdAt, isWaitingOnOthers ? '다른 사람이나 에이전트 응답을 기다리고 있어요.' : '사람의 결정이 있어야 다음 단계로 가요.'),
+            waitingOnOthers: isWaitingOnOthers,
+            options: thrOpts,
+            irreversible: isIrrev,
             targetType: 'thread',
             targetId: thrId || String(it.ref_id || ''),
             projectId: projId || null,
             actions: [
-              { action: 'decide', label: '정하기', primary: true, targetType: 'thread', targetId: thrId || String(it.ref_id || ''), inboxKind: kind },
+              { action: 'decide', label: '정하기', primary: !isWaitingOnOthers, targetType: 'thread', targetId: thrId || String(it.ref_id || ''), inboxKind: kind },
             ],
           });
         } else if (kind === 'area_approval' || kind === 'task_proposal') {
@@ -2027,6 +2124,7 @@
               return (subMatch && subMatch[1]) ? subMatch[1].trim() : '';
             })() || null)
             : null;
+          const apprRawTitle = hmCleanTitle(isArea ? (it.area_name || it.title) : (meta.task_title || it.title), targetId || '승인 요청');
           pushItem({
             key: `${targetType}:${targetId || it.id}`,
             category: 'approval',
@@ -2038,7 +2136,8 @@
             areas,
             kindLabel: isArea ? '새 영역' : '제안',
             tone: 'info',
-            title: hmCleanTitle(isArea ? (it.area_name || it.title) : (meta.task_title || it.title), targetId || '승인 요청'),
+            rawTitle: apprRawTitle,
+            title: isArea ? hmFormatQuestionTitle('area_approval', apprRawTitle) : apprRawTitle,
             reason: isArea
               ? (hmIsRawMetaSubtitle(it.subtitle) ? areaPlainReason : humanRowReason(it.subtitle, createdAt, areaPlainReason))
               : humanRowReason(it.subtitle, createdAt, '제안된 할일을 받으면 진행 목록에 올라가요.'),
@@ -2059,6 +2158,7 @@
             ? (noProgElapsed === '방금' ? '방금 소식 없음' : `${noProgElapsed}째 소식 없음`)
             : (linkedTask && hmTaskNoProgress(linkedTask) ? hmNoProgressReason(linkedTask) : '소식 없음');
           const rawTitle = String(meta.task_title || (linkedTask && linkedTask.title) || it.title || '').replace(/^\d+(?:분|시간|일)째\s*소식\s*없음\s*:\s*/, '').trim();
+          const npCleanTitle = hmCleanTitle(rawTitle, tid || '소식 없는 할일');
           pushItem({
             key: tid ? `task:${tid}` : `inbox:${it.id}`,
             category: 'no_progress',
@@ -2070,7 +2170,8 @@
             areas,
             kindLabel: '소식 없음',
             tone: 'warn',
-            title: hmCleanTitle(rawTitle, tid || '소식 없는 할일'),
+            rawTitle: npCleanTitle,
+            title: hmFormatQuestionTitle('no_progress', npCleanTitle),
             reason: noProgText,
             targetType: 'task',
             targetId: tid || String(it.ref_id || ''),
@@ -2145,6 +2246,7 @@
           const wCnt = waitingCountFor(tid, t.waiting_count);
           const reason = hmBlockedReasonText(t, t, wCnt, createdAt, '');
           const tAreas = t.area_name || t.area_id ? [resolveTaskAreaName(t)] : [];
+          const blkRawTitle = hmCleanTitle(t.title, '막힌 할일');
           pushItem({
             key: `task:${tid}`,
             category: 'blocked',
@@ -2156,7 +2258,8 @@
             areas: tAreas,
             kindLabel: '막힘',
             tone: 'danger',
-            title: hmCleanTitle(t.title, '막힌 할일'),
+            rawTitle: blkRawTitle,
+            title: hmFormatQuestionTitle('blocked_task', blkRawTitle),
             reason,
             targetType: 'task',
             targetId: tid,
@@ -2293,6 +2396,9 @@
 
     const topInbox = filteredQueue.slice(0, 5);
     const inboxOverflowCount = Math.max(0, filteredQueue.length - topInbox.length);
+    const actionableInboxItems = filteredQueue.filter(it => !it.waitingOnOthers && !it.snoozed);
+    const waitingOnOthersItems = filteredQueue.filter(it => it.waitingOnOthers && !it.snoozed);
+    const snoozedInboxItems = filteredQueue.filter(it => it.snoozed);
 
     // ---------------------------------------------------------
     // 6. 4 KPIs (never fabricate 0 or "정상" when data is null)
@@ -2411,6 +2517,9 @@
           : [],
         atRiskMilestones,
         inboxCount,
+        actionableInboxCount: actionableInboxItems.length,
+        waitingOnOthersCount: waitingOnOthersItems.length,
+        snoozedInboxCount: snoozedInboxItems.length,
         liveWorking,
         workingActive,
         workingTotal,
@@ -2423,6 +2532,12 @@
       unassignedReadyTasks: unassignedReadyList,
       flow: flowModel,
       inboxItems: filteredQueue,
+      actionableInboxItems,
+      waitingOnOthersItems,
+      snoozedInboxItems,
+      actionableInboxCount: actionableInboxItems.length,
+      waitingOnOthersCount: waitingOnOthersItems.length,
+      snoozedInboxCount: snoozedInboxItems.length,
       topInbox,
       inboxOverflowCount,
       hasData: Boolean(scopedTasks && scopedMilestones),
@@ -2437,4 +2552,6 @@
     globalThis.hmAssigneeLabel = hmAssigneeLabel;
     globalThis.hmGetRejectedAreasMap = hmGetRejectedAreasMap;
     globalThis.hmIsAreaRejected = hmIsAreaRejected;
+    globalThis.hmGetInboxSnoozedMap = hmGetInboxSnoozedMap;
+    globalThis.hmIsInboxSnoozed = hmIsInboxSnoozed;
   }
