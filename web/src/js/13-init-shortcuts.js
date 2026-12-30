@@ -1029,6 +1029,11 @@
       authPwInp.addEventListener('keyup', checkCaps);
     }
     document.getElementById('btnCfRecheck')?.addEventListener('click', recheckCloudflareAuth);
+    document.getElementById('btnOpenOtherDeviceTop')?.addEventListener('click', () => {
+      const menu = document.getElementById('topUtilMenu');
+      if (menu) menu.open = false;
+      openDeviceAccessModal();
+    });
     document.getElementById('btnAuthLogout')?.addEventListener('click', logoutAuth);
 
     // UIX-R02: 테마·밀도·인스펙터 리사이저·스크롤 탑·URL 해시 초기화

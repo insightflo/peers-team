@@ -61,6 +61,299 @@
       else if (tab === 'areas') openAreaInspector(item);
       else if (tab === 'wbs') openMilestoneInspector(item);
     }
+    function closeInspMoreMenu(restoreFocus = false) {
+      const pop = document.getElementById('inspMorePopover');
+      const btn = document.getElementById('btnInspMoreMenu');
+      if (pop) pop.hidden = true;
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+      if (restoreFocus && btn && btn.isConnected) {
+        try { btn.focus(); } catch {}
+      }
+    }
+
+    function inspKvRowHtml(label, valueHtml) {
+      return `<div class="insp-kv-row" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--border);font-size:12.5px;min-width:0"><span style="color:var(--soft);flex-shrink:0">${esc(label)}</span><div style="text-align:right;min-width:0;display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap;color:var(--text)">${valueHtml}</div></div>`;
+    }
+
+    function ensureInspActionFooter() {
+      const insp = document.getElementById('rightInspector');
+      if (!insp) return null;
+      let foot = document.getElementById('inspActionFooter');
+      if (!foot) {
+        foot = document.createElement('div');
+        foot.id = 'inspActionFooter';
+        foot.className = 'insp-action-footer';
+        foot.hidden = true;
+        foot.style.cssText = 'padding:10px 12px;border-top:1px solid var(--border);background:var(--panel, var(--surface));flex-shrink:0;display:flex;flex-direction:column;gap:6px';
+        const qForm = document.getElementById('inspQuickForm');
+        if (qForm && qForm.parentNode === insp) insp.insertBefore(foot, qForm);
+        else insp.appendChild(foot);
+      }
+      return foot;
+    }
+
+    function setInspActionFooter(cfg, selObj = null) {
+      const foot = ensureInspActionFooter();
+      const qForm = document.getElementById('inspQuickForm');
+      const mobQb = document.getElementById('mobInspQuickBar');
+      const supportsComment = Boolean(selObj && ['task', 'thread', 'inflight', 'milestone'].includes(selObj.type));
+      if (!foot) {
+        if (qForm) {
+          qForm.hidden = !supportsComment;
+          qForm.style.display = supportsComment ? '' : 'none';
+        }
+        return;
+      }
+      if (!cfg) {
+        foot.hidden = true;
+        foot.style.display = 'none';
+        foot.innerHTML = '';
+        if (qForm) {
+          qForm.hidden = !supportsComment;
+          qForm.style.display = supportsComment ? '' : 'none';
+        }
+        if (mobQb) mobQb.style.display = '';
+        return;
+      }
+      if (qForm) {
+        qForm.hidden = true;
+        qForm.style.display = 'none';
+      }
+      if (mobQb) mobQb.style.display = 'none';
+      foot.hidden = false;
+      foot.style.display = 'flex';
+      if (cfg.kind === 'blocked') {
+        foot.innerHTML = `
+          <div style="display:flex;gap:6px;align-items:center;width:100%">
+            <input type="text" id="inspFootUnblockInp" class="f-input" maxlength="500" placeholder="답변을 한 줄 적어 주세요" aria-label="막힘 풀기 답변" autocomplete="off" style="flex:1;min-width:0;min-height:38px">
+            <button type="button" class="btn sm primary" id="btnInspFootPrimary" style="min-height:38px;white-space:nowrap">풀어 주기</button>
+          </div>
+          <div id="inspFootErr" class="pt-inline-err" role="alert" hidden></div>`;
+        const inp = document.getElementById('inspFootUnblockInp');
+        const btn = document.getElementById('btnInspFootPrimary');
+        const err = document.getElementById('inspFootErr');
+        const topInp = document.getElementById('inspTopUnblockInp');
+        if (inp && topInp) {
+          inp.value = topInp.value;
+          inp.addEventListener('input', () => {
+            if (topInp.isConnected) topInp.value = inp.value;
+            if (err) { err.textContent = ''; err.hidden = true; }
+          });
+        }
+        const submit = async () => {
+          const val = String((inp && inp.value) || (topInp && topInp.value) || '').trim();
+          if (err) { err.textContent = ''; err.hidden = true; }
+          if (btn) btn.disabled = true;
+          try {
+            await cfg.onAction(val);
+          } catch (e) {
+            if (err) { err.textContent = String((e && e.message) || '처리에 실패했어요.'); err.hidden = false; }
+            if (btn && btn.isConnected) btn.disabled = false;
+          }
+        };
+        btn?.addEventListener('click', submit);
+        inp?.addEventListener('keydown', ev => {
+          const ime = (typeof isImeComposing === 'function') ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+          if (ime) return;
+          if (ev.key === 'Enter') { ev.preventDefault(); submit(); }
+        });
+      } else {
+        const cls = cfg.tone === 'danger' ? 'danger' : 'primary';
+        foot.innerHTML = `<button type="button" class="btn sm ${cls}" id="btnInspFootPrimary" style="width:100%;min-height:42px;justify-content:center">${esc(cfg.label)}</button>`;
+        const btn = document.getElementById('btnInspFootPrimary');
+        btn?.addEventListener('click', async () => {
+          btn.disabled = true;
+          try { await cfg.onAction(); }
+          catch (e) { toast(String((e && e.message) || '처리에 실패했어요.'), 'err'); }
+          finally { if (btn && btn.isConnected) btn.disabled = false; }
+        });
+      }
+    }
+
+    function renderInspMoreMenuItems(selObj) {
+      const mode = getPlnPeekMode();
+      const parts = [
+        `<button type="button" class="btn sm ghost" role="menuitem" data-insp-more-act="prev" style="justify-content:flex-start;width:100%">↑ 이전 항목</button>`,
+        `<button type="button" class="btn sm ghost" role="menuitem" data-insp-more-act="next" style="justify-content:flex-start;width:100%">↓ 다음 항목</button>`,
+        `<div style="border-top:1px solid var(--border);margin:4px 0"></div>`,
+        `<div style="font-size:10.5px;color:var(--soft);padding:2px 8px">보기 방식</div>`,
+        `<button type="button" class="btn sm ghost" role="menuitem" data-insp-more-peek="side" style="justify-content:space-between;width:100%">사이드 패널${mode === 'side' ? ' ✓' : ''}</button>`,
+        `<button type="button" class="btn sm ghost" role="menuitem" data-insp-more-peek="modal" style="justify-content:space-between;width:100%">중앙 모달${mode === 'modal' ? ' ✓' : ''}</button>`,
+        `<button type="button" class="btn sm ghost" role="menuitem" data-insp-more-peek="full" style="justify-content:space-between;width:100%">전체화면${mode === 'full' ? ' ✓' : ''}</button>`,
+        `<div style="border-top:1px solid var(--border);margin:4px 0"></div>`,
+        `<button type="button" class="btn sm ghost" role="menuitem" data-insp-more-act="copy-id" style="justify-content:flex-start;width:100%">ID 복사</button>`,
+        `<button type="button" class="btn sm ghost" role="menuitem" data-insp-more-act="summary" style="justify-content:flex-start;width:100%">기본 요약으로</button>`,
+      ];
+      if (selObj && selObj.type === 'task' && selObj.data) {
+        const tk = selObj.data;
+        const curSt = String(tk.status || '').trim().toLowerCase();
+        const isCancelled = curSt === 'cancelled';
+        const statusChoices = [
+          ['queued', '할 일'],
+          ['running', '하는 중'],
+          ['verifying', '검증 중'],
+          ['blocked', '막힘'],
+          ['done', '완료'],
+        ];
+        parts.push(`<div style="border-top:1px solid var(--border);margin:4px 0"></div>`);
+        parts.push(`<div style="font-size:10.5px;color:var(--soft);padding:2px 8px">상태 바꾸기</div>`);
+        statusChoices.forEach(([stKey, stLbl]) => {
+          parts.push(`<button type="button" class="btn sm ghost" role="menuitem" data-insp-more-status="${stKey}" style="justify-content:space-between;width:100%">${stLbl}${curSt === stKey ? ' ✓' : ''}</button>`);
+        });
+        parts.push(`<div style="border-top:1px solid var(--border);margin:4px 0"></div>`);
+        parts.push(
+          isCancelled
+            ? `<button type="button" class="btn sm ghost" role="menuitem" data-insp-more-act="restore-task" style="justify-content:flex-start;width:100%">다시 살리기</button>`
+            : `<button type="button" class="btn sm ghost" role="menuitem" data-insp-more-act="archive-task" style="justify-content:flex-start;width:100%;color:var(--red)">안 하기로 (보관)</button>`
+        );
+      }
+      return parts.join('');
+    }
+
+    function ensureInspHeaderSimplification(selObj) {
+      // [1-07]: Keep only 3 clean top controls — 링크 복사 · ⋯ menu · 닫기
+      const hideIds = ['btnInspPrev', 'btnInspNext', 'btnInspCopyId', 'btnClearInsp'];
+      hideIds.forEach(id => {
+        const node = document.getElementById(id);
+        if (node) { node.hidden = true; node.style.display = 'none'; }
+      });
+      document.querySelectorAll('#inspHeadActs .pln-peek-bar').forEach(bar => {
+        bar.hidden = true;
+        bar.style.display = 'none';
+      });
+      const copyLinkBtn = document.getElementById('btnInspCopyLink');
+      if (copyLinkBtn) {
+        copyLinkBtn.textContent = '링크 복사';
+        copyLinkBtn.className = 'btn xs ghost';
+        copyLinkBtn.title = '딥링크 복사';
+        copyLinkBtn.setAttribute('aria-label', '링크 복사');
+      }
+      const headActs = document.getElementById('inspHeadActs');
+      if (!headActs) return;
+      let moreWrap = document.getElementById('inspMoreWrap');
+      if (!moreWrap) {
+        moreWrap = document.createElement('div');
+        moreWrap.id = 'inspMoreWrap';
+        moreWrap.style.cssText = 'position:relative;display:inline-flex;align-items:center';
+        moreWrap.innerHTML = `
+          <button type="button" class="btn xs ghost" id="btnInspMoreMenu" aria-haspopup="menu" aria-expanded="false" aria-label="더보기 메뉴" title="더보기">⋯</button>
+          <div id="inspMorePopover" role="menu" aria-label="인스펙터 메뉴" hidden style="position:absolute;right:0;top:calc(100% + 4px);z-index:60;min-width:164px;background:var(--panel, var(--surface));border:1px solid var(--border);border-radius:10px;padding:4px;box-shadow:0 10px 28px rgba(0,0,0,0.18);display:flex;flex-direction:column;gap:2px"></div>`;
+        headActs.appendChild(moreWrap);
+        const trigger = document.getElementById('btnInspMoreMenu');
+        const pop = document.getElementById('inspMorePopover');
+        trigger?.addEventListener('click', ev => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (!pop) return;
+          const willOpen = pop.hidden;
+          if (willOpen) {
+            pop.innerHTML = renderInspMoreMenuItems(state.selected);
+            pop.hidden = false;
+            trigger.setAttribute('aria-expanded', 'true');
+            bindInspMorePopoverActions(pop);
+            pop.querySelector('[role="menuitem"]')?.focus();
+          } else {
+            closeInspMoreMenu(false);
+          }
+        });
+        pop?.addEventListener('keydown', ev => {
+          if (ev.key === 'Escape') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            closeInspMoreMenu(true);
+          }
+        });
+        document.addEventListener('click', ev => {
+          if (!ev.target || typeof ev.target.closest !== 'function') return;
+          if (!ev.target.closest('#inspMoreWrap')) closeInspMoreMenu(false);
+        });
+      }
+      moreWrap.hidden = !selObj;
+    }
+
+    function bindInspMorePopoverActions(pop) {
+      if (!pop) return;
+      pop.querySelectorAll('[data-insp-more-peek]').forEach(btn => btn.addEventListener('click', () => {
+        setPlnPeekMode(btn.dataset.inspMorePeek);
+        closeInspMoreMenu(true);
+      }));
+      pop.querySelectorAll('[data-insp-more-act]').forEach(btn => btn.addEventListener('click', async () => {
+        const act = btn.dataset.inspMoreAct;
+        closeInspMoreMenu(false);
+        if (act === 'prev') await cyclePlnInspector(-1);
+        else if (act === 'next') await cyclePlnInspector(1);
+        else if (act === 'copy-id') document.getElementById('btnInspCopyId')?.click();
+        else if (act === 'summary') renderDefaultInspector();
+        else if (act === 'archive-task' && state.selected?.type === 'task' && state.selected.data) {
+          if (typeof openCancelTaskModal === 'function') {
+            openCancelTaskModal(state.selected.data, {
+              onDone: async () => {
+                const fresh = (state.tasks || []).find(x => x.task_id === state.selected.id);
+                if (fresh) await openTaskInspector(fresh);
+              }
+            });
+          }
+        } else if (act === 'restore-task' && state.selected?.type === 'task' && state.selected.data) {
+          try {
+            await api(`/api/tasks/${encodeURIComponent(state.selected.id)}/transition`, {
+              method: 'POST',
+              body: JSON.stringify({ status: 'queued', actor: 'human' })
+            });
+            toast('할일을 대기 목록으로 다시 살렸어요.', 'ok');
+            await refreshAll();
+            const fresh = (state.tasks || []).find(x => x.task_id === state.selected.id);
+            if (fresh) await openTaskInspector(fresh);
+          } catch (err) { toast(String((err && err.message) || '다시 살리지 못했어요.'), 'err'); }
+        }
+      }));
+      pop.querySelectorAll('[data-insp-more-status]').forEach(btn => btn.addEventListener('click', async () => {
+        const targetStatus = btn.dataset.inspMoreStatus;
+        const tk = state.selected && state.selected.type === 'task' ? state.selected.data : null;
+        closeInspMoreMenu(false);
+        if (!tk || !targetStatus) return;
+        if (targetStatus === 'blocked') {
+          const reason = window.prompt('막힌 까닭을 한 줄 적어 주세요 (선택)', '') || '';
+          try {
+            const r = await api(`/api/tasks/${encodeURIComponent(tk.task_id)}/transition`, {
+              method: 'POST',
+              body: JSON.stringify({ status: 'blocked', actor: 'human', close_reason: reason.trim() || undefined })
+            });
+            toast('상태를 막힘으로 바꿨어요.', 'ok', undoToastAction(r?._undoEntryId));
+            await refreshAll();
+            const fresh = (state.tasks || []).find(x => x.task_id === tk.task_id);
+            if (fresh) await openTaskInspector(fresh);
+          } catch (err) { toast(String((err && err.message) || '상태를 바꾸지 못했어요.'), 'err'); }
+          return;
+        }
+        try {
+          if (targetStatus === 'running' && typeof transitionTaskWithAssigneeGuard === 'function') {
+            await transitionTaskWithAssigneeGuard(tk, 'running', {
+              onNeedAssignee: () => {
+                toast('누가 할지 먼저 정해 주세요.', 'info');
+                document.getElementById('taskReassignSel')?.focus();
+              },
+              onSuccess: async res => {
+                toast('상태를 하는 중으로 바꿨어요.', 'ok', undoToastAction(res?._undoEntryId));
+                await refreshAll();
+                const fresh = (state.tasks || []).find(x => x.task_id === tk.task_id);
+                if (fresh) await openTaskInspector(fresh);
+              }
+            });
+          } else {
+            const r = await api(`/api/tasks/${encodeURIComponent(tk.task_id)}/transition`, {
+              method: 'POST',
+              body: JSON.stringify({ status: targetStatus, actor: 'human' })
+            });
+            const koLbl = { queued: '할 일', running: '하는 중', verifying: '검증 중', done: '완료' }[targetStatus] || targetStatus;
+            toast(`상태를 '${koLbl}'(으)로 바꿨어요.`, 'ok', undoToastAction(r?._undoEntryId));
+            await refreshAll();
+            const fresh = (state.tasks || []).find(x => x.task_id === tk.task_id);
+            if (fresh) await openTaskInspector(fresh);
+          }
+        } catch (err) { toast(String((err && err.message) || '상태를 바꾸지 못했어요.'), 'err'); }
+      }));
+    }
+
     function ensurePlnPeekBindings(){
       if (window._plnPeekBound) return;
       window._plnPeekBound = true;
@@ -87,6 +380,7 @@
     }
     state.selected = selObj;
     state.inspMode = 'inspector';
+    closeInspMoreMenu(false);
     document.querySelectorAll('#inspModeSwitch button').forEach(b => b.classList.toggle('active', b.dataset.inspMode === 'inspector'));
     document.getElementById('inspEyebrow').textContent = eyebrow;
     document.getElementById('inspTitle').textContent = title;
@@ -95,14 +389,11 @@
     if (backBtn) backBtn.hidden = state.inspHistory.length === 0;
     const headActs = document.getElementById('inspHeadActs');
     if (headActs) headActs.hidden = !selObj;
-    const qForm = document.getElementById('inspQuickForm');
-    if (qForm) {
-      const supportsComment = Boolean(selObj && ['task', 'thread', 'inflight', 'milestone'].includes(selObj.type));
-      qForm.hidden = !supportsComment;
-    }
+    setInspActionFooter(null, selObj);
     updateMobInspQuickBar(selObj);
     bindInspCommonEvents();
     ensurePlnPeekBindings();
+    ensureInspHeaderSimplification(selObj);
     applyPlnPeekMode();
     if (!isMobileViewport() && !state._autoSelecting && selObj) {
       setDesktopInspOpen(true);
@@ -1031,11 +1322,11 @@
         const localTask = (state.tasks || []).find(x => x && x.task_id === rawId);
         if (localTask) localTask.block_reason = null;
         closeModal(true);
-        toast(
-          withAnswer ? `"${truncText(title, 22)}" 답을 남기고 막힘을 풀었어요.` : `"${truncText(title, 22)}" 다시 해 보기로 옮겼어요.`,
-          'ok',
-          undoToastAction(r?._undoEntryId)
-        );
+        const waitingCnt = (state.tasks || []).filter(x => x && x.task_id !== rawId && parseList(x.depends_on).includes(rawId)).length;
+        const unblockMsg = waitingCnt > 0
+          ? `막힘을 풀었어요 · 기다리던 할일 ${waitingCnt}개가 움직여요`
+          : (withAnswer ? `막힘을 풀었어요 · '${truncText(title, 20)}' 답을 남겼어요` : `막힘을 풀었어요 · '${truncText(title, 20)}' 다시 해 보기로 옮겼어요`);
+        toast(unblockMsg, 'ok', undoToastAction(r?._undoEntryId));
         await refreshAll();
         if (typeof opts.onDone === 'function') await opts.onDone(r);
       } catch (err) {
@@ -1126,78 +1417,99 @@
       || (String(t.proposed_by_person_id || '').trim() !== '' && !(t.approved_at !== null && t.approved_at !== undefined && t.approved_at !== '' && Number.isFinite(Number(t.approved_at))))
     );
     const isBlockedTask = inspIsTaskBlocked(t) && !isUnapprovedProposal && !inspIsCancelled;
+    const isNoProgressTask = Boolean(t.no_progress === true) && !isBlockedTask && !isUnapprovedProposal && !inspIsCancelled && !isTaskProgressDoneStatus(t.status);
+    const isSilentStuckTask = Boolean(
+      !isBlockedTask && !isUnapprovedProposal && !inspIsCancelled && !isTaskProgressDoneStatus(t.status)
+      && (t.device_silent === true || t.maybe_stuck === true || (typeof isTaskQuietOrStuck === 'function' && isTaskQuietOrStuck(t)))
+    );
     const rawProposerName = String(t.proposed_by_name || t.proposer_name || '').trim();
     const proposerName = rawProposerName && !/^PER-/i.test(rawProposerName)
       ? rawProposerName
       : resolveHandoffPersonName(t.proposed_by_person_id);
     const openedFromList = ['portfolio', 'threads'].includes(opts.fromTab || state.tab);
-    const proposalBannerHtml = isUnapprovedProposal ? `
-      <div class="insp-sec" id="inspProposalBanner">
-        <div class="insp-reason-note" role="note" style="margin:0"><b>${esc(proposerName)}님의 제안이에요</b> — 받기 전에는 실행할 수 없어요.</div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
-          <button type="button" class="btn sm primary" id="btnInspProposalApprove">받기</button>
-          <button type="button" class="btn sm danger-outline" id="btnInspProposalRejectToggle">안 할래요</button>
-        </div>
-        <div id="inspProposalRejectBox" hidden style="margin-top:8px">
-          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-            <input type="text" id="inspProposalRejectInput" class="f-input" maxlength="300" placeholder="안 할래요 이유를 적어 주세요 (선택)" aria-label="안 할래요 이유 (선택)" style="flex:1;min-width:160px">
-            <button type="button" class="btn sm danger" id="btnInspProposalRejectSubmit">안 할래요 확정</button>
-          </div>
-        </div>
-        <div id="inspProposalErr" class="pt-inline-err" role="alert" hidden></div>
-      </div>` : '';
     const dueCellHtml = (!isUnapprovedProposal && !inspIsCancelled)
       ? `<button type="button" class="cir-inline-pick tabular-nums" data-insp-due-pop="${esc(t.task_id)}" aria-haspopup="dialog" title="눌러서 마감 날짜 바꾸기">${esc(t.due_at ? fmtDate(t.due_at) : '마감 없음')}</button>`
       : (t.due_at ? esc(fmtDate(t.due_at)) : '');
-    const rfSummaryHtml = `
-      ${proposalBannerHtml}
-      <div class="insp-sec mob-insp-readfirst">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-          <h4 style="margin:0">핵심 요약 ${inspIdCopyBarHtml(t.task_id)}</h4>
-          ${openedFromList ? `<button type="button" class="btn xs ghost" id="btnInspViewInTasks">할일 화면에서 보기 ↗</button>` : ''}
-        </div>
-        <div class="mob-rf-grid">
-          ${mobReadFirstCell('상태', `${statusBadge(t.status)}${rfLate ? '<span class="badge danger">늦음</span>' : ''}`)}
-          ${t.priority ? mobReadFirstCell('우선순위', `<span class="badge ${rfPrioCls}">${esc(t.priority)}</span>`) : ''}
-          ${rfAssigneeHtml ? mobReadFirstCell('담당', rfAssigneeHtml, true) : ''}
-          ${rfMilestone ? mobReadFirstCell('목표', inspRefBtnHtml('milestone', rfMilestone.milestone_id, rfMilestone.title, { inline: true }), true) : ''}
-          ${dueCellHtml ? mobReadFirstCell('마감', dueCellHtml) : (t.start_at ? mobReadFirstCell('일정', esc(fmtDateRange(t.start_at, t.due_at))) : '')}
-          ${rfArea ? mobReadFirstCell('영역', inspRefBtnHtml('area', rfArea.area_id, rfArea.name, { inline: true })) : ''}
-          ${t.pr_number ? mobReadFirstCell('PR', inspRefBtnHtml('pr', rfPrItem ? rfPrItem.id : t.task_id, `PR #${t.pr_number}`, { inline: true })) : ''}
-          ${rfBranch ? mobReadFirstCell('브랜치', `<span class="mono">${esc(rfBranch)}</span>`) : ''}
-        </div>
-        ${!isUnapprovedProposal && !isTaskProgressDoneStatus(t.status) && t.status !== 'cancelled' ? `
-          <div class="insp-summary-group" id="taskReassignBox">
-            <div class="insp-summary-label">다시 맡기기</div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-              <select id="taskReassignSel" aria-label="새 담당자 선택" style="flex:1;min-width:160px;min-height:44px">${buildReassignTargetOptionsHtml(t.project_id || state.projectId, getTaskAssigneeValue(t), { preserveCurrent: true, blankLabel: '아무나 (담당 비우기)' })}</select>
-              <button type="button" class="btn sm primary" id="btnTaskReassign" style="min-height:44px">넘기기</button>
+    const waitImpactSuffix = rfWaitingTasks.length > 0 ? ` · 할일 ${rfWaitingTasks.length}개가 기다려요` : '';
+    const summaryCardHtml = isBlockedTask
+      ? `<div id="inspTopSummaryCard" style="border:1px solid var(--red-bd, var(--border));background:var(--red-bg, var(--surface));border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px">
+          <div style="font-size:13px;font-weight:700;color:var(--text);line-height:1.45" role="status">막힘 · ${esc(rfReason || '막힌 까닭이 아직 기록되지 않았어요')}${esc(waitImpactSuffix)}</div>
+          <div style="display:flex;gap:6px;align-items:center">
+            <input type="text" id="inspTopUnblockInp" class="f-input" maxlength="500" placeholder="답변을 한 줄 적어 주세요" aria-label="막힘 풀기 답변" autocomplete="off" style="flex:1;min-width:0;min-height:38px">
+            <button type="button" class="btn sm primary" id="btnTopUnblockSubmit" style="min-height:38px;white-space:nowrap">풀어 주기</button>
+          </div>
+          <div class="muted" style="font-size:11px">비밀번호나 토큰은 적지 마세요</div>
+          <div id="inspTopUnblockErr" class="pt-inline-err" role="alert" hidden></div>
+        </div>`
+      : isUnapprovedProposal
+        ? `<div id="inspProposalBanner" style="border:1px solid var(--cyan-bd, var(--border));background:var(--cyan-bg, var(--surface));border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px">
+            <div style="font-size:13px;font-weight:700;color:var(--text);line-height:1.45" role="note">${esc(proposerName)}님의 제안이에요 — 받기 전에는 실행할 수 없어요.</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button type="button" class="btn sm primary" id="btnInspProposalApprove">받기</button>
+              <button type="button" class="btn sm danger-outline" id="btnInspProposalRejectToggle">안 할래요</button>
             </div>
-            <div id="taskReassignFeedback" class="pt-inline-err" role="status" aria-live="polite" hidden></div>
-          </div>` : ''}
-        ${rfReason ? `<div class="insp-reason-note${inspIsTaskBlocked(t) ? ' is-danger' : ''}">${esc(rfReason)}</div>` : ''}
-        ${rfDepTasks.length ? `
-          <div class="insp-summary-group">
-            <div class="insp-summary-label">먼저 끝나야 할 일 (${rfDepTasks.length})</div>
-            <div class="insp-ref-list">${rfDepTasks.map(({ id, task: dt }) => dt ? inspTaskRowHtml(dt) : `<div class="insp-ref-row"><div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-ref="${esc(`task:${id}`)}">선행 할일</button></div><div class="insp-ref-row-meta"><span class="muted">목록 밖</span></div></div>`).join('')}</div>
-          </div>` : ''}
-        ${rfWaitingTasks.length ? `
-          <div class="insp-summary-group">
-            <div class="insp-summary-label">기다리는 할일 (${rfWaitingTasks.length})</div>
-            <div class="insp-ref-list">${rfWaitingTasks.map(wt => inspTaskRowHtml(wt, { showAssignee: true })).join('')}</div>
-          </div>` : ''}
-        ${rfThreads.length ? `
-          <div class="insp-summary-group">
-            <div class="insp-summary-label">결정 (${rfThreads.length})</div>
-            <div class="insp-ref-list">${rfThreads.map(th => `<div class="insp-ref-row"><div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-ref="${esc(`decision:${th.thread_id}`)}" title="${esc(th.title)} 열기">${esc(th.title)}</button></div><div class="insp-ref-row-meta"><span class="badge ${th.status === 'needs_human' ? 'warn' : (th.status === 'resolved' ? 'ok' : '')}">${esc(inspThreadStatusKo(th.status))}</span></div></div>`).join('')}</div>
-          </div>` : ''}
+            <div id="inspProposalRejectBox" hidden>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                <input type="text" id="inspProposalRejectInput" class="f-input" maxlength="300" placeholder="안 할래요 이유를 적어 주세요 (선택)" aria-label="안 할래요 이유 (선택)" style="flex:1;min-width:160px">
+                <button type="button" class="btn sm danger" id="btnInspProposalRejectSubmit">안 할래요 확정</button>
+              </div>
+            </div>
+            <div id="inspProposalErr" class="pt-inline-err" role="alert" hidden></div>
+          </div>`
+        : inspIsCancelled
+          ? `<div id="inspTopSummaryCard" style="border:1px solid var(--border);background:var(--surface);border-radius:10px;padding:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <div style="font-size:13px;font-weight:600;color:var(--soft)">취소됨${t.close_reason ? ` · ${esc(t.close_reason)}` : ''}</div>
+              <button type="button" class="btn sm" id="btnRestoreTaskInsp">다시 살리기</button>
+            </div>`
+          : (isNoProgressTask || isSilentStuckTask)
+            ? `<div id="inspTopSummaryCard" style="border:1px solid var(--amber-bd, var(--border));background:var(--amber-bg, var(--surface));border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px">
+                <div style="font-size:13px;font-weight:700;color:var(--text);line-height:1.45">${isNoProgressTask ? '소식 없음' : '신호 없음'} · ${esc(rfReason || (isNoProgressTask ? '오래 진행 소식이 없어요' : '담당 컴퓨터 신호가 끊겼어요'))}${esc(waitImpactSuffix)}</div>
+                <div><button type="button" class="btn sm primary" id="btnTopReassignJump">다시 맡기기</button></div>
+              </div>`
+            : `<div id="inspTopSummaryCard" style="border:1px solid var(--border);background:var(--surface);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${statusBadge(t.status)}${rfLate ? '<span class="badge danger">늦음</span>' : ''}${rfWaitingTasks.length > 0 ? `<span style="font-size:12px;color:var(--soft)">할일 ${rfWaitingTasks.length}개가 기다려요</span>` : ''}</div>
+                  ${openedFromList ? `<button type="button" class="btn xs ghost" id="btnInspViewInTasks">할일 화면에서 보기 ↗</button>` : ''}
+                </div>
+                ${rfReason ? `<div style="font-size:12.5px;color:var(--soft);line-height:1.45">${esc(rfReason)}</div>` : ''}
+              </div>`;
+    const rfSummaryHtml = `
+      ${summaryCardHtml}
+      <div class="insp-kv-list" style="margin-top:8px">
+        ${openedFromList && (isBlockedTask || isUnapprovedProposal || inspIsCancelled || isNoProgressTask || isSilentStuckTask) ? inspKvRowHtml('화면', `<button type="button" class="btn xs ghost" id="btnInspViewInTasks">할일 화면에서 보기 ↗</button>`) : ''}
+        ${rfAssigneeHtml ? inspKvRowHtml('담당', rfAssigneeHtml) : ''}
+        ${rfMilestone ? inspKvRowHtml('목표', inspRefBtnHtml('milestone', rfMilestone.milestone_id, rfMilestone.title, { inline: true })) : ''}
+        ${dueCellHtml ? inspKvRowHtml('마감', dueCellHtml) : (t.start_at ? inspKvRowHtml('일정', esc(fmtDateRange(t.start_at, t.due_at))) : '')}
+        ${rfArea ? inspKvRowHtml('영역', inspRefBtnHtml('area', rfArea.area_id, rfArea.name, { inline: true })) : ''}
+        ${t.priority ? inspKvRowHtml('우선순위', `<span class="badge ${rfPrioCls}">${esc(t.priority)}</span>`) : ''}
+        ${t.pr_number ? inspKvRowHtml('PR', inspRefBtnHtml('pr', rfPrItem ? rfPrItem.id : t.task_id, `PR #${t.pr_number}`, { inline: true })) : ''}
+        ${rfBranch ? inspKvRowHtml('브랜치', `<span class="mono">${esc(rfBranch)}</span>`) : ''}
       </div>
-      ${mobInspJumpChipsHtml([
-        rfMilestone ? { refKind: 'milestone', id: rfMilestone.milestone_id, label: '목표', title: '연결된 목표 열기' } : null,
-        rfArea ? { refKind: 'area', id: rfArea.area_id, label: '영역', title: '연결된 영역 열기' } : null,
-        rfThread ? { refKind: 'decision', id: rfThread.thread_id, label: '결정 열기', title: '연결된 결정·논의 열기' } : null,
-        t.pr_number ? { refKind: 'pr', id: rfPrItem ? rfPrItem.id : t.task_id, label: `PR #${t.pr_number}`, title: '연결된 PR 열기' } : null,
-      ])}
+      ${!isUnapprovedProposal && !isTaskProgressDoneStatus(t.status) && t.status !== 'cancelled' ? `
+        <div class="insp-summary-group" id="taskReassignBox" style="padding:10px 0;border-bottom:1px solid var(--border)">
+          <div class="insp-summary-label" style="margin-bottom:6px">다시 맡기기</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            <select id="taskReassignSel" aria-label="새 담당자 선택" style="flex:1;min-width:160px;min-height:38px">${buildReassignTargetOptionsHtml(t.project_id || state.projectId, getTaskAssigneeValue(t), { preserveCurrent: true, blankLabel: '아무나 (담당 비우기)' })}</select>
+            <button type="button" class="btn sm primary" id="btnTaskReassign" style="min-height:38px">넘기기</button>
+          </div>
+          <div id="taskReassignFeedback" class="pt-inline-err" role="status" aria-live="polite" hidden></div>
+        </div>` : ''}
+      ${rfDepTasks.length ? `
+        <div class="insp-summary-group" style="padding:10px 0;border-bottom:1px solid var(--border)">
+          <div class="insp-summary-label">먼저 끝나야 할 일 (${rfDepTasks.length})</div>
+          <div class="insp-ref-list">${rfDepTasks.map(({ id, task: dt }) => dt ? inspTaskRowHtml(dt) : `<div class="insp-ref-row"><div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-ref="${esc(`task:${id}`)}">선행 할일</button></div><div class="insp-ref-row-meta"><span class="muted">목록 밖</span></div></div>`).join('')}</div>
+        </div>` : ''}
+      ${rfWaitingTasks.length ? `
+        <div class="insp-summary-group" style="padding:10px 0;border-bottom:1px solid var(--border)">
+          <div class="insp-summary-label">기다리는 할일 (${rfWaitingTasks.length})</div>
+          <div class="insp-ref-list">${rfWaitingTasks.map(wt => inspTaskRowHtml(wt, { showAssignee: true })).join('')}</div>
+        </div>` : ''}
+      ${rfThreads.length ? `
+        <div class="insp-summary-group" style="padding:10px 0;border-bottom:1px solid var(--border)">
+          <div class="insp-summary-label">결정 (${rfThreads.length})</div>
+          <div class="insp-ref-list">${rfThreads.map(th => `<div class="insp-ref-row"><div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-ref="${esc(`decision:${th.thread_id}`)}" title="${esc(th.title)} 열기">${esc(th.title)}</button></div><div class="insp-ref-row-meta"><span class="badge ${th.status === 'needs_human' ? 'warn' : (th.status === 'resolved' ? 'ok' : '')}">${esc(inspThreadStatusKo(th.status))}</span></div></div>`).join('')}</div>
+        </div>` : ''}
+      <div id="taskTransitionInlineErr" class="pt-inline-err" role="alert" hidden></div>
     `;
     const turnRetryBannerHtml = turnRetryable ? `
       <div class="turn-retry-banner ${turnIsFail ? 'trb-fail' : ''}" role="alert">
@@ -1294,38 +1606,14 @@
         </div>
       </div>
     `;
-    const inspCanStart = !isUnapprovedProposal && !isBlockedTask && !isTaskProgressDoneStatus(t.status) && t.status !== 'running' && t.status !== 'cancelled';
+    // [2-03]: Manual 5-status buttons moved inside ⋯ menu; body stays clean
     const inspAllMilestones = inspFindAllMilestones();
-    const inspStatusActionsHtml = isUnapprovedProposal ? '' : `
-      <div class="insp-sec pt-insp-status-sec">
-        <div class="pt-insp-status-bar">
-          <span class="muted" style="font-size:11.5px">${inspIsCancelled ? '취소된 할일' : (isBlockedTask ? '막힌 할일' : '상태 빠른 전환')}</span>
-          <div class="pt-insp-status-btns">
-            ${inspIsCancelled ? `<button type="button" class="btn xs primary" id="btnRestoreTaskInsp" aria-label="취소한 할일 다시 살리기">다시 살리기</button>` : ''}
-            ${isBlockedTask ? `<button type="button" class="btn xs primary" id="btnUnblockTaskInsp">답하고 풀기</button>` : ''}
-            ${inspCanStart ? `<button type="button" class="btn xs primary" id="btnStartTaskInsp">하는 중 시작</button>` : ''}
-            ${!isBlockedTask && !isTaskProgressDoneStatus(t.status) && !inspIsCancelled ? `<button type="button" class="btn xs emerald" id="btnQuickDoneTaskInsp">완료</button>` : ''}
-            ${!isTaskProgressDoneStatus(t.status) && !inspIsCancelled ? `<button type="button" class="btn xs danger-outline" id="btnCancelTaskInsp" aria-label="이 할일 안 하기로 표시">안 하기로</button>` : ''}
-          </div>
-        </div>
-        ${inspIsCancelled && t.close_reason ? `<div class="muted" style="font-size:12px;margin-top:4px">취소 이유: ${esc(t.close_reason)}</div>` : ''}
-        <div id="taskAssignRunPrompt" class="pt-assign-run-inline" hidden>
-          <p class="pt-assign-run-msg">누가 할지 먼저 정해 주세요</p>
-          <div class="pt-assign-run-row">
-            <select id="taskAssignRunSel" aria-label="시작할 담당자 선택">${buildAssigneeSelectOptionsHtml(t.project_id || state.projectId, getTaskAssigneeValue(t), { unassignedLabel: '담당자 선택...' })}</select>
-            <button type="button" class="btn sm primary" id="btnTaskAssignAndRun">담당 정하고 시작</button>
-            <button type="button" class="btn sm ghost" id="btnTaskAssignRunCancel">취소</button>
-          </div>
-          <div id="taskAssignRunErr" class="pt-inline-err" role="alert" hidden></div>
-        </div>
-        <div id="taskTransitionInlineErr" class="pt-inline-err" role="alert" hidden></div>
-      </div>
-    `;
+    const inspStatusActionsHtml = '';
     setInspector('할일', t.title, `${turnRetryBannerHtml}
       ${rfSummaryHtml}
       ${inspStatusActionsHtml}
       ${uxiDetailHtml}
-      <div class="insp-sec">
+      <div class="insp-sec" style="border:0;border-top:1px solid var(--border);border-radius:0;background:transparent;padding:10px 0">
         <details class="mob-edit-disclosure">
           <summary class="mob-edit-summary">✎ 일정 · 속성 편집 <span class="mob-edit-chev" aria-hidden="true">▾</span></summary>
           <div class="mob-edit-body">
@@ -1372,6 +1660,84 @@
       </div>
     `, { type: 'task', id: t.task_id, title: t.title, data: t });
     bindMobInspJumpChips();
+
+    // Shared inline unblock handler for top summary card & sticky footer ([1-07] + [2-03] + [8-07])
+    const submitInlineUnblock = async answerRaw => {
+      const answer = String(answerRaw || '').trim();
+      const nextSt = (typeof taskContinueTarget === 'function' ? taskContinueTarget(t.status) : null) || 'queued';
+      if (answer) {
+        await api(`/api/tasks/${encodeURIComponent(t.task_id)}/comments`, {
+          method: 'POST',
+          body: JSON.stringify({ author: 'human', body: answer, entry_kind: 'comment' })
+        });
+      }
+      const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
+        method: 'POST',
+        body: JSON.stringify({ status: nextSt, actor: 'human' })
+      });
+      t.block_reason = null;
+      const wCnt = rfWaitingTasks.length;
+      const msg = wCnt > 0
+        ? `막힘을 풀었어요 · 기다리던 할일 ${wCnt}개가 움직여요`
+        : `막힘을 풀었어요 · '${truncText(t.title || '할일', 20)}' 다시 할 일로 옮겼어요`;
+      toast(msg, 'ok', undoToastAction(r?._undoEntryId));
+      await refreshAll();
+      const fresh = (state.tasks || []).find(x => x && x.task_id === t.task_id);
+      if (fresh) await openTaskInspector(fresh, opts);
+    };
+    const topUnbInp = document.getElementById('inspTopUnblockInp');
+    const topUnbBtn = document.getElementById('btnTopUnblockSubmit');
+    const topUnbErr = document.getElementById('inspTopUnblockErr');
+    topUnbInp?.addEventListener('input', () => {
+      const footInp = document.getElementById('inspFootUnblockInp');
+      if (footInp) footInp.value = topUnbInp.value;
+      if (topUnbErr) { topUnbErr.textContent = ''; topUnbErr.hidden = true; }
+    });
+    const runTopUnblock = async () => {
+      if (topUnbErr) { topUnbErr.textContent = ''; topUnbErr.hidden = true; }
+      if (topUnbBtn) topUnbBtn.disabled = true;
+      try {
+        await submitInlineUnblock(topUnbInp ? topUnbInp.value : '');
+      } catch (err) {
+        if (topUnbErr) { topUnbErr.textContent = String((err && err.message) || '막힘을 풀지 못했어요.'); topUnbErr.hidden = false; }
+        if (topUnbBtn && topUnbBtn.isConnected) topUnbBtn.disabled = false;
+      }
+    };
+    topUnbBtn?.addEventListener('click', runTopUnblock);
+    topUnbInp?.addEventListener('keydown', ev => {
+      const ime = (typeof isImeComposing === 'function') ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+      if (ime) return;
+      if (ev.key === 'Enter') { ev.preventDefault(); runTopUnblock(); }
+    });
+    document.getElementById('btnTopReassignJump')?.addEventListener('click', () => {
+      const sel = document.getElementById('taskReassignSel');
+      if (sel) {
+        sel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        try { sel.focus(); } catch {}
+      }
+    });
+
+    // [2-03]: Sticky contextual footer slot (replaces memo composer while urgent action is waiting)
+    if (isBlockedTask) {
+      setInspActionFooter({ kind: 'blocked', onAction: submitInlineUnblock }, { type: 'task', id: t.task_id, data: t });
+    } else if (isNoProgressTask || isSilentStuckTask) {
+      setInspActionFooter({
+        kind: 'reassign',
+        label: '다시 맡기기',
+        onAction: () => {
+          const sel = document.getElementById('taskReassignSel');
+          if (sel) { sel.scrollIntoView({ behavior: 'smooth', block: 'center' }); try { sel.focus(); } catch {} }
+        }
+      }, { type: 'task', id: t.task_id, data: t });
+    } else if (isUnapprovedProposal) {
+      setInspActionFooter({
+        kind: 'proposal_approve',
+        label: '받기',
+        onAction: () => { document.getElementById('btnInspProposalApprove')?.click(); }
+      }, { type: 'task', id: t.task_id, data: t });
+    } else {
+      setInspActionFooter(null, { type: 'task', id: t.task_id, data: t });
+    }
 
     const isDepValidationMsg = msg => /depend|cycle|순환|의존|자기\s*자신|self|short|invalid|not\s*found|찾을 수 없|유효|존재하지/i.test(String(msg || ''));
     const buildTaskPatchBody = payload => (
@@ -1572,7 +1938,18 @@
           method: 'POST',
           body: JSON.stringify({})
         });
-        toast(`"${truncText(t.title || '할일', 22)}" 제안을 받았어요.`, 'ok');
+        const needsOwner = !t.assignee_id && !t.assignee_person_id;
+        if (needsOwner) {
+          toast('제안을 받았어요 · 할일 담당자가 아직 없어요', 'ok', {
+            label: '맡기기',
+            onClick: () => {
+              const sel = document.getElementById('taskReassignSel');
+              if (sel) { sel.scrollIntoView({ behavior: 'smooth', block: 'center' }); try { sel.focus(); } catch {} }
+            }
+          });
+        } else {
+          toast(`제안을 받았어요 · '${truncText(t.title || '할일', 20)}' 진행 목록에 올렸어요`, 'ok');
+        }
         await refreshAll();
         const fresh = (state.tasks || []).find(x => x && x.task_id === t.task_id);
         if (fresh) await openTaskInspector(fresh, opts);
@@ -2612,12 +2989,26 @@
       }
     });
 
-    document.getElementById('btnInspApproveArea')?.addEventListener('click', async () => {
+    const approveAreaWithToast = async () => {
       await api(`/api/areas/${encodeURIComponent(a.area_id)}/approve`, { method: 'POST', body: JSON.stringify({ approved_by: 'human' }) });
       if (typeof clearRejectedAreaLocal === 'function') clearRejectedAreaLocal(a.area_id);
-      toast('영역을 승인했어요.', 'ok');
+      const unassigned = (state.tasks || []).filter(t => t && t.area_id === a.area_id && !t.assignee_id && !t.assignee_person_id && t.status !== 'done' && t.status !== 'cancelled');
+      if (unassigned.length > 0) {
+        toast(`승인했어요 · 할일 담당자가 아직 없어요 (${unassigned.length}건)`, 'ok', {
+          label: '맡기기',
+          onClick: async () => { await openTaskInspector(unassigned[0], opts); }
+        });
+      } else {
+        toast(`승인했어요 · '${a.name || '영역'}'에서 작업을 이어갈 수 있어요`, 'ok');
+      }
       await refreshAll();
-    });
+    };
+    document.getElementById('btnInspApproveArea')?.addEventListener('click', approveAreaWithToast);
+    if (!rfApproved && !rejectedAreaInfo) {
+      setInspActionFooter({ kind: 'area_approval', label: '승인하기', onAction: approveAreaWithToast }, { type: 'area', id: a.area_id, data: a });
+    } else {
+      setInspActionFooter(null, { type: 'area', id: a.area_id, data: a });
+    }
     document.getElementById('btnInspRejectAreaToggle')?.addEventListener('click', () => {
       const box = document.getElementById('inspRejectAreaBox');
       if (box) {
@@ -2739,6 +3130,15 @@
         </div>`;
       setInspector(inRoomMode ? '연관 근거' : '결정', t.title, inRoomMode ? roomContextHtml : fullThreadHtml, { type: 'thread', id: t.thread_id, title: t.title, data: t });
       bindMobInspJumpChips();
+      if (isUnresolved && (t.status === 'needs_human' || (prof.options && prof.options.length > 0))) {
+        setInspActionFooter({
+          kind: 'decision',
+          label: (prof.options && prof.options.length > 0) ? '선택한 안으로 확정' : '확정하기',
+          onAction: () => { document.getElementById('btnInspDecConfirm')?.click(); }
+        }, { type: 'thread', id: t.thread_id, data: t });
+      } else {
+        setInspActionFooter(null, { type: 'thread', id: t.thread_id, data: t });
+      }
 
       document.getElementById('btnInspOpenRoom')?.addEventListener('click', async () => {
         state.activeThreadId = t.thread_id;
@@ -2783,11 +3183,31 @@
         }
         confirmBtn.disabled = true;
         try {
+          const prevStatus = t.status || 'needs_human';
+          const prevWaitingOn = t.waiting_on || 'human';
+          const prevResolution = t.resolution || null;
           await api(`/api/threads/${encodeURIComponent(t.thread_id)}/resolve`, {
             method: 'POST',
             body: JSON.stringify(payload)
           });
-          toast(selectedOpt ? '선택한 안으로 확정되었습니다.' : '결론이 확정되었습니다.', 'ok');
+          const relCnt = linkedTasks.length;
+          const msg = relCnt > 0
+            ? `결정을 확정했어요 · 관련 할일 ${relCnt}건에 반영`
+            : (selectedOpt ? `결정을 확정했어요 · '${truncText(selectedOpt.dataset.optLabel || selectedOpt.value, 20)}' 선택` : '결정을 확정했어요');
+          toast(msg, 'ok', {
+            label: '되돌리기',
+            onClick: async () => {
+              try {
+                await api(`/api/threads/${encodeURIComponent(t.thread_id)}`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({ status: prevStatus, waiting_on: prevWaitingOn, resolution: prevResolution })
+                });
+                toast('결정을 다시 열었어요.', 'info');
+                await refreshAll();
+                await openThreadInspector(t.thread_id);
+              } catch (e2) { toast(String((e2 && e2.message) || '되돌리지 못했어요.'), 'err'); }
+            }
+          });
           await refreshAll();
           await openThreadInspector(t.thread_id);
         } catch (err) {
@@ -2903,6 +3323,21 @@
       </div>
     `, { type: 'device', id: d.host_id, title: d.display_name, data: d });
     bindMobInspJumpChips();
+    if (isSilentOrOffline && handoffCount > 0) {
+      setInspActionFooter({
+        kind: 'reassign',
+        label: '다시 맡기기',
+        tone: 'danger',
+        onAction: () => {
+          const toggle = document.getElementById('btnDevBulkHandoffToggle');
+          const panel = document.getElementById('devBulkHandoffPanel');
+          if (panel && panel.hidden && toggle) toggle.click();
+          document.getElementById('devBulkHandoffSel')?.focus();
+        }
+      }, { type: 'device', id: d.host_id, data: d });
+    } else {
+      setInspActionFooter(null, { type: 'device', id: d.host_id, data: d });
+    }
 
     const handoffToggleBtn = document.getElementById('btnDevBulkHandoffToggle');
     const handoffPanel = document.getElementById('devBulkHandoffPanel');

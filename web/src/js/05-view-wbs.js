@@ -341,9 +341,169 @@
     return map[String(st || '').trim().toLowerCase()] || taskStatusKo(st);
   }
 
-  function wbsFormatDaysLate(dueAt, nowMs = Date.now(), dayMs = 86400000) {
-    const n = Math.max(1, Math.ceil((nowMs - Number(dueAt)) / dayMs));
-    return `${n}일 지남`;
+  function wbsParseDueMs(dueAt) {
+    if (dueAt === null || dueAt === undefined || dueAt === '' || typeof dueAt === 'boolean') return null;
+    if (typeof parseKoTimestamp === 'function') {
+      const p = parseKoTimestamp(dueAt);
+      if (p !== null && Number.isFinite(p) && p > 0) return p;
+    }
+    const n = Number(dueAt);
+    if (Number.isFinite(n) && n > 0) return n < 1e11 ? n * 1000 : n;
+    const parsed = Date.parse(String(dueAt));
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+
+  function wbsLocalDayIndex(ms) {
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return null;
+    return Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000);
+  }
+
+  function wbsDueMeta(dueAt, nowMs = Date.now()) {
+    const dueMs = wbsParseDueMs(dueAt);
+    if (dueMs === null) return null;
+    if (typeof hmDueCalendarMeta === 'function') {
+      return hmDueCalendarMeta(dueMs, nowMs);
+    }
+    const dueDay = wbsLocalDayIndex(dueMs);
+    const nowDay = wbsLocalDayIndex(nowMs);
+    if (dueDay === null || nowDay === null) return null;
+    const diff = dueDay - nowDay;
+    if (diff === 0) {
+      if (dueMs >= nowMs) {
+        return { daysLeft: 0, daysOverdue: 0, isLate: false, isTodayPast: false, dueLabel: '오늘까지예요', dueBadge: '오늘' };
+      }
+      return { daysLeft: 0, daysOverdue: 0, isLate: true, isTodayPast: true, dueLabel: '오늘 마감이 지났어요', dueBadge: '오늘 지남' };
+    }
+    if (diff < 0) {
+      const over = -diff;
+      return { daysLeft: diff, daysOverdue: over, isLate: true, isTodayPast: false, dueLabel: `${over}일 늦었어요`, dueBadge: `${over}일 지남` };
+    }
+    const badge = typeof formatDueKo === 'function' ? formatDueKo(dueMs, nowMs) : (diff === 1 ? '내일' : diff <= 7 ? `${diff}일 남음` : fmtKoreanMonthDay(dueMs));
+    return { daysLeft: diff, daysOverdue: 0, isLate: false, isTodayPast: false, dueLabel: diff === 1 ? '내일까지예요' : `${diff}일 남았어요`, dueBadge: badge };
+  }
+
+  function wbsFormatDaysLate(dueAt, nowMs = Date.now()) {
+    const meta = wbsDueMeta(dueAt, nowMs);
+    if (!meta) return '';
+    if (meta.isLate) return meta.dueBadge || (meta.daysOverdue > 0 ? `${meta.daysOverdue}일 지남` : '오늘 지남');
+    if (typeof formatDueKo === 'function') {
+      const f = formatDueKo(dueAt, nowMs);
+      if (f) return f;
+    }
+    return meta.dueBadge || '';
+  }
+
+  function wbsEstimateTextPx(str) {
+    let px = 0;
+    for (const ch of String(str || '')) {
+      const code = ch.codePointAt(0) || 0;
+      px += (code >= 0x1100 && code <= 0xD7AF) || (code >= 0x3000 && code <= 0x9FFF) ? 10.5 : 6.2;
+    }
+    return px;
+  }
+
+  function wbsTaskDoneTimestamp(t) {
+    if (!t || typeof t !== 'object') return null;
+    const raw = t.closed_at ?? t.completed_at ?? t.updated_at;
+    return wbsParseDueMs(raw);
+  }
+
+  function wbsFlattenMilestoneTasks(ms) {
+    const out = [];
+    const seen = new Set();
+    const walk = list => {
+      (list || []).forEach(t => {
+        if (!t || !t.task_id) return;
+        const tid = String(t.task_id);
+        if (!seen.has(tid) && wbsIsCountableTask(t)) {
+          seen.add(tid);
+          out.push(t);
+        }
+        if (Array.isArray(t.children) && t.children.length) walk(t.children);
+      });
+    };
+    walk(ms && ms.tasks);
+    return out;
+  }
+
+  function wbsIsDoneInLast14Days(t, nowMs = Date.now(), dayMs = 86400000) {
+    if (!t || !isTaskProgressDoneStatus(t.status)) return false;
+    const ts = wbsTaskDoneTimestamp(t);
+    if (ts === null) return false;
+    return ts >= nowMs - 14 * dayMs && ts <= nowMs + dayMs;
+  }
+
+  function wbsComputeMilestoneForecast(ms, projectDone14d, nowMs = Date.now(), dayMs = 86400000) {
+    if (!ms || String(ms.status || '').toLowerCase() === 'cancelled') return null;
+    const msTasks = wbsFlattenMilestoneTasks(ms);
+    if (!msTasks.length) return null;
+    const remaining = msTasks.filter(t => !isTaskProgressDoneStatus(t.status));
+    if (!remaining.length) {
+      return { kind: 'done', label: '다 끝났어요', isLateEta: false, blockedCnt: 0, lateCnt: 0, title: '남은 할일이 없어요.' };
+    }
+    const msDone14d = msTasks.filter(t => wbsIsDoneInLast14Days(t, nowMs, dayMs)).length;
+    const sampleDone = msDone14d >= 5 ? msDone14d : Number(projectDone14d || 0);
+    const blockedCnt = remaining.filter(t => {
+      const st = String(t.status || '').trim().toLowerCase();
+      return st === 'blocked' || st === 'failed';
+    }).length;
+    const lateCnt = remaining.filter(t => {
+      const meta = wbsDueMeta(t.due_at, nowMs);
+      return Boolean(meta && meta.isLate);
+    }).length;
+    if (sampleDone < 5) {
+      return {
+        kind: 'early',
+        label: '아직 셈하기 일러요',
+        isLateEta: false,
+        blockedCnt,
+        lateCnt,
+        title: `최근 14일 끝난 할일이 ${sampleDone}개라 아직 날짜를 셈하기 일러요 (5개 이상부터 계산해요).`
+      };
+    }
+    const ratePerDay = sampleDone / 14;
+    const daysNeeded = Math.max(1, Math.ceil(remaining.length / ratePerDay));
+    const etaMs = nowMs + daysNeeded * dayMs;
+    const etaDate = new Date(etaMs);
+    const etaStr = `${etaDate.getMonth() + 1}월 ${etaDate.getDate()}일`;
+    const dueMs = wbsParseDueMs(ms.due_at);
+    let lateDays = 0;
+    if (dueMs !== null) {
+      const etaDay = wbsLocalDayIndex(etaMs);
+      const dueDay = wbsLocalDayIndex(dueMs);
+      if (etaDay !== null && dueDay !== null && etaDay > dueDay) lateDays = etaDay - dueDay;
+    }
+    const label = lateDays > 0 ? `이대로면 ${etaStr}쯤, ${lateDays}일 늦어요` : `이대로면 ${etaStr}쯤`;
+    const basis = msDone14d >= 5 ? `이 목표 최근 14일 완료 ${msDone14d}개` : `전체 최근 14일 완료 ${sampleDone}개`;
+    return {
+      kind: 'eta',
+      label,
+      isLateEta: lateDays > 0,
+      blockedCnt,
+      lateCnt,
+      title: `${basis} 기준 · 남은 할일 ${remaining.length}개`
+    };
+  }
+
+  function wbsRenderForecastHtml(ms, forecast) {
+    if (!forecast || !forecast.label) return '';
+    const mid = esc(ms.milestone_id);
+    const causes = [];
+    if (forecast.blockedCnt > 0) {
+      causes.push(`<button type="button" class="wbs-fc-cause" data-wbs-forecast-filter="blocked" data-wbs-forecast-ms="${mid}" aria-label="막힌 할일 ${forecast.blockedCnt}개 보기" style="appearance:none;-webkit-appearance:none;background:transparent;border:0;padding:0 1px;color:var(--red);font:inherit;font-weight:700;cursor:pointer;text-decoration:underline;text-underline-offset:2px">막힘 ${forecast.blockedCnt}</button>`);
+    }
+    if (forecast.lateCnt > 0) {
+      causes.push(`<button type="button" class="wbs-fc-cause" data-wbs-forecast-filter="overdue" data-wbs-forecast-ms="${mid}" aria-label="늦은 할일 ${forecast.lateCnt}개 보기" style="appearance:none;-webkit-appearance:none;background:transparent;border:0;padding:0 1px;color:var(--red);font:inherit;font-weight:700;cursor:pointer;text-decoration:underline;text-underline-offset:2px">늦음 ${forecast.lateCnt}</button>`);
+    }
+    const causeHtml = causes.length ? ` · ${causes.join(', ')} 때문이에요` : '';
+    const color = forecast.isLateEta ? 'var(--red)' : 'var(--soft)';
+    const plainCause = [
+      forecast.blockedCnt > 0 ? `막힘 ${forecast.blockedCnt}` : '',
+      forecast.lateCnt > 0 ? `늦음 ${forecast.lateCnt}` : ''
+    ].filter(Boolean).join(', ');
+    const fullTip = `${forecast.label}${plainCause ? ` · ${plainCause} 때문이에요` : ''} (${forecast.title || ''})`;
+    return `<div class="wbs-ms-forecast tabular-nums" title="${esc(fullTip)}" style="font-size:10.5px;font-weight:${forecast.isLateEta ? '700' : '500'};color:${color};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.25">${esc(forecast.label)}${causeHtml}</div>`;
   }
 
   function fmtWbsTaskOwner(t) {
@@ -512,8 +672,10 @@
         return r.data.health === 'late';
       }
       if (r.kind === 'task' && !wbsIsCountableTask(r.data)) return false;
-      const st = r.data.status;
-      return Boolean(r.data.due_at && Number(r.data.due_at) < nowMs && st !== 'done' && st !== 'human_closed' && st !== 'cancelled');
+      const st = String(r.data.status || '').trim().toLowerCase();
+      if (st === 'done' || st === 'human_closed' || st === 'cancelled') return false;
+      const meta = wbsDueMeta(r.data.due_at, nowMs);
+      return Boolean(meta && meta.isLate);
     };
     const isRowBlocked = r => {
       if (r.kind !== 'task' || !wbsIsCountableTask(r.data)) return false;
@@ -546,6 +708,8 @@
     };
     allProjectMs.forEach(m => collectAllUnfiltered(m.tasks || []));
     collectAllUnfiltered(wbs.unscheduled_tasks || []);
+    const allProjectTasksArr = Array.from(allProjectTasksMap.values());
+    const projectDone14d = allProjectTasksArr.filter(t => wbsIsDoneInLast14Days(t, nowMs, DAY)).length;
     const allProjectTasksCount = allProjectTasksMap.size;
     const allProjectTotalItems = allProjectMs.length + allProjectTasksCount;
     const wbsSearchQuery = String(state.search || '').trim();
@@ -773,19 +937,31 @@
               const mp = readHubProgress(m);
               const mpLbl = fmtMilestoneProgressLabel(m);
               const dueChangeLbl = fmtMilestoneDueChangeLabel(m);
+              const rowLate = isRowOverdue(r);
+              const lateLbl = rowLate ? (wbsFormatDaysLate(m.due_at, nowMs) || '마감 지남') : '';
+              const msForecast = wbsComputeMilestoneForecast(m, projectDone14d, nowMs, DAY);
+              const forecastHtml = wbsRenderForecastHtml(m, msForecast);
+              const dateTitle = rowLate
+                ? `${fmtIsoInput(m.start_at)} ~ ${fmtIsoInput(m.due_at)} · ${lateLbl} (눌러서 바꾸기)`
+                : `${fmtIsoInput(m.start_at)} ~ ${fmtIsoInput(m.due_at)} (눌러서 바꾸기)`;
               return `
                 <div class="wbs-row wbs-ms-row ms-row ${isSel ? 'selected' : ''}" data-wbs-row="ms" data-id="${esc(m.milestone_id)}" data-ref="milestone:${esc(m.milestone_id)}" data-nav-row="milestone:${esc(m.milestone_id)}">
                   <div class="wbs-c-name" style="padding-left:${pad}px;--wbs-depth:${r.depth}">
-                    <button type="button" class="btn xs ghost" data-wbs-toggle="M:${esc(m.milestone_id)}" style="width:18px;padding:0" aria-label="목표 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>
-                    <button type="button" class="wbs-title-txt" data-wbs-open="ms:${esc(m.milestone_id)}" data-wbs-edit="ms:${esc(m.milestone_id)}" title="눌러서 상세 열기 · 더블클릭으로 제목 수정" style="text-align:left;padding:0;margin:0;background:transparent;border:0;color:inherit;min-width:0">${esc(m.title)}</button>
-                    ${dueChangeLbl ? `<span class="wbs-due-change-note" title="${esc(dueChangeLbl)}">${esc(dueChangeLbl)}</span>` : ''}
-                    ${m.last_broadcast_at ? `<span class="badge ok tabular-nums">${icoSvg('megaphone', 11)} ${m.notified_count || 0}</span>` : ''}
-                    <span class="wbs-ms-pct-pill mob-only tabular-nums">${mp.total === 0 ? '할일 없음' : `${mp.pct}%`}</span>
+                    <button type="button" class="btn xs ghost" data-wbs-toggle="M:${esc(m.milestone_id)}" style="width:18px;padding:0;flex-shrink:0" aria-label="목표 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>
+                    <div style="display:flex;flex-direction:column;justify-content:center;min-width:0;flex:1 1 auto;overflow:hidden;gap:1px">
+                      <div style="display:flex;align-items:center;gap:4px;min-width:0;overflow:hidden">
+                        <button type="button" class="wbs-title-txt" data-wbs-open="ms:${esc(m.milestone_id)}" data-wbs-edit="ms:${esc(m.milestone_id)}" title="눌러서 상세 열기 · 더블클릭으로 제목 수정" style="text-align:left;padding:0;margin:0;background:transparent;border:0;color:inherit;min-width:0">${esc(m.title)}</button>
+                        ${dueChangeLbl ? `<span class="wbs-due-change-note" title="${esc(dueChangeLbl)}">${esc(dueChangeLbl)}</span>` : ''}
+                        ${m.last_broadcast_at ? `<span class="badge ok tabular-nums" style="flex-shrink:0">${icoSvg('megaphone', 11)} ${m.notified_count || 0}</span>` : ''}
+                        <span class="wbs-ms-pct-pill mob-only tabular-nums">${mp.total === 0 ? '할일 없음' : `${mp.pct}%`}</span>
+                      </div>
+                      ${forecastHtml}
+                    </div>
                   </div>
                   <div class="mob-wbs-ms-bar" aria-hidden="true"><span style="width:${mp.total === 0 ? 0 : mp.pct}%"></span></div>
                   <div class="wbs-c-owner tabular-nums" title="${esc(mpLbl)}">${esc(mpLbl)}</div>
-                  <div class="wbs-c-dates">
-                    <button type="button" class="wbs-date-pill tabular-nums" data-wbs-open-date="ms:${esc(m.milestone_id)}" title="${fmtIsoInput(m.start_at)} ~ ${fmtIsoInput(m.due_at)} (눌러서 바꾸기)">${fmtDateRange(m.start_at, m.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag tabular-nums" title="마감 지남">${esc(wbsFormatDaysLate(m.due_at, nowMs, DAY))}</span>` : ''}
+                  <div class="wbs-c-dates" style="overflow:hidden;min-width:0">
+                    <button type="button" class="wbs-date-pill tabular-nums" data-wbs-open-date="ms:${esc(m.milestone_id)}" title="${esc(dateTitle)}" aria-label="${esc(rowLate ? `${fmtDateRange(m.start_at, m.due_at)}, ${lateLbl}, 눌러서 바꾸기` : `${fmtDateRange(m.start_at, m.due_at)}, 눌러서 바꾸기`)}" style="overflow:hidden;text-overflow:ellipsis;max-width:100%${rowLate ? ';color:var(--red);font-weight:700' : ''}">${fmtDateRange(m.start_at, m.due_at)}</button>
                   </div>
                   <div class="wbs-c-stat">${milestoneHealthBadge(m)}</div>
                   <div class="wbs-c-act" style="gap:3px">
@@ -807,6 +983,11 @@
             const ownerHtml = ownerInfo.unassigned
               ? '<span class="muted">맡은 쪽 없음</span>'
               : (ownerInfo.isHuman ? `<span class="badge pt-human-badge">사람</span> ${esc(ownerInfo.label)}` : esc(ownerInfo.label));
+            const rowLate = isRowOverdue(r);
+            const lateLbl = rowLate ? (wbsFormatDaysLate(t.due_at, nowMs) || '마감 지남') : '';
+            const dateTitle = rowLate
+              ? `${fmtIsoInput(t.start_at)} ~ ${fmtIsoInput(t.due_at)} · ${lateLbl} (눌러서 바꾸기)`
+              : `${fmtIsoInput(t.start_at)} ~ ${fmtIsoInput(t.due_at)} (눌러서 바꾸기)`;
             return `
               <div class="wbs-row ${isSel ? 'selected' : ''}" data-wbs-row="task" data-id="${esc(t.task_id)}" data-task-id="${esc(t.task_id)}" data-ref="task:${esc(t.task_id)}" data-nav-row="task:${esc(t.task_id)}">
                 <div class="wbs-c-name" style="padding-left:${pad}px;--wbs-depth:${r.depth}">
@@ -816,8 +997,8 @@
                   ${wbsCtx.length ? `<span class="uxi-card-ctx uxi-wbs-ctx">${wbsCtx.map(c => `<span class="uxi-ctx-chip">${esc(c)}</span>`).join('')}</span>` : ''}
                 </div>
                 <div class="wbs-c-owner" title="${esc(ownerInfo.label)}">${ownerHtml}</div>
-                <div class="wbs-c-dates">
-                  <button type="button" class="wbs-date-pill tabular-nums" data-wbs-open-date="task:${esc(t.task_id)}" title="${fmtIsoInput(t.start_at)} ~ ${fmtIsoInput(t.due_at)} (눌러서 바꾸기)">${fmtDateRange(t.start_at, t.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag tabular-nums" title="마감 지남">${esc(wbsFormatDaysLate(t.due_at, nowMs, DAY))}</span>` : ''}
+                <div class="wbs-c-dates" style="overflow:hidden;min-width:0">
+                  <button type="button" class="wbs-date-pill tabular-nums" data-wbs-open-date="task:${esc(t.task_id)}" title="${esc(dateTitle)}" aria-label="${esc(rowLate ? `${fmtDateRange(t.start_at, t.due_at)}, ${lateLbl}, 눌러서 바꾸기` : `${fmtDateRange(t.start_at, t.due_at)}, 눌러서 바꾸기`)}" style="overflow:hidden;text-overflow:ellipsis;max-width:100%${rowLate ? ';color:var(--red);font-weight:700' : ''}">${fmtDateRange(t.start_at, t.due_at)}</button>
                 </div>
                 <div class="wbs-c-stat"><button type="button" class="cir-inline-pick" data-cir-pick="status" data-task-id="${esc(t.task_id)}" title="눌러서 상태 바꾸기" aria-haspopup="menu">${statusBadge(t.status)}</button></div>
                 <div class="wbs-c-act">
@@ -888,15 +1069,35 @@
                   ? (() => {
                       const mh = resolveMilestoneHealth(r.data);
                       if (mh.health === 'done') return '끝남';
-                      if (mh.health === 'late') return r.data.due_at ? wbsFormatDaysLate(r.data.due_at, nowMs, DAY) : '마감 지남';
+                      if (mh.health === 'late') return r.data.due_at ? wbsFormatDaysLate(r.data.due_at, nowMs) : '마감 지남';
                       if (mh.health === 'at_risk') return '늦어질 수 있음';
-                      return r.data.due_at ? `${Math.max(0, Math.ceil((Number(r.data.due_at) - nowMs) / DAY))}일 남음` : '마감 없음';
+                      const dm = wbsDueMeta(r.data.due_at, nowMs);
+                      return dm ? (dm.isLate ? dm.dueBadge : (dm.daysLeft === 0 ? '오늘 마감' : `${dm.daysLeft}일 남음`)) : '마감 없음';
                     })()
-                  : (r.data.due_at ? (Number(r.data.due_at) < nowMs ? wbsFormatDaysLate(r.data.due_at, nowMs, DAY) : `${Math.max(0, Math.ceil((Number(r.data.due_at) - nowMs) / DAY))}일 남음`) : '마감 없음');
+                  : (() => {
+                      const dm = wbsDueMeta(r.data.due_at, nowMs);
+                      if (!dm) return '마감 없음';
+                      if (dm.isLate) return dm.dueBadge;
+                      return dm.daysLeft === 0 ? '오늘 마감' : `${dm.daysLeft}일 남음`;
+                    })();
+                const isCritBar = overdue || ['blocked', 'failed'].includes(r.data.status || '');
+                const barLabelText = r.kind === 'milestone'
+                  ? (msProg.total === 0 ? `${tipTitle} · 할일 없음` : `${tipTitle} (${msProg.pct}%)`)
+                  : `${tipTitle} · ${taskBarPct}%`;
+                const critBadgeHtml = isCritBar ? '<span class="kdx-crit-badge">막힘·늦음</span>' : '';
+                const needsOutsideLbl = width < (wbsEstimateTextPx(barLabelText) + (isCritBar ? 62 : 22));
+                const diamondOffset = (r.kind === 'milestone' && r.data.due_at) ? 20 : 6;
+                const extLeft = left + width + diamondOffset;
+                const availRight = canvasWidth - extLeft - 6;
+                const placeOnLeft = needsOutsideLbl && availRight < 56 && left > availRight + 32;
+                const extStyle = placeOnLeft
+                  ? `position:absolute;left:6px;right:${Math.max(6, canvasWidth - left + 6)}px;top:0;bottom:0;display:flex;align-items:center;justify-content:flex-end;gap:4px;overflow:hidden;pointer-events:none;z-index:4;`
+                  : `position:absolute;left:${extLeft}px;right:6px;top:0;bottom:0;display:flex;align-items:center;gap:4px;overflow:hidden;pointer-events:none;z-index:4;`;
+                const showExtLbl = needsOutsideLbl && !isMobileViewport();
                 return `
-                  <div class="gantt-row ${isSel ? 'selected' : ''} ${state.wbsCriticalOnly && !isCrit ? 'gantt-dimmed' : ''}">
+                  <div class="gantt-row ${isSel ? 'selected' : ''} ${state.wbsCriticalOnly && !isCrit ? 'gantt-dimmed' : ''}" style="overflow:hidden">
                     <span class="mob-gantt-row-lbl">${esc(truncText(tipTitle, 20))}</span>
-                    <div class="gantt-bar ${cls} ${overdue ? 'overdue' : ''} ${(overdue || ['blocked','failed'].includes(r.data.status || '')) ? 'kdx-crit-bar' : ''}"
+                    <div class="gantt-bar ${cls} ${overdue ? 'overdue' : ''} ${isCritBar ? 'kdx-crit-bar' : ''}"
                       data-gantt-kind="${r.kind}" data-gantt-id="${esc(r.id)}"
                       data-start-ms="${Number(s)}" data-end-ms="${Number(e)}"
                       data-tip-title="${esc(tipTitle)}" data-tip-range="${esc(fmtDateRange(s, e))}"
@@ -905,9 +1106,10 @@
                       style="left:${left}px;width:${width}px">
                       <div class="kdx-gantt-fill" style="width:${r.kind === 'milestone' ? (msProg.total === 0 ? 0 : msProg.pct) : taskBarPct}%" aria-hidden="true"></div>
                       <div class="gantt-handle left" data-handle="left"></div>
-                      <span class="kdx-gantt-lbl">${width >= 66 && (overdue || ['blocked','failed'].includes(r.data.status || '')) ? '<span class="kdx-crit-badge">막힘·늦음</span>' : ''}${esc(r.kind === 'milestone' ? (msProg.total === 0 ? `${truncText(tipTitle, 14)} · 할일 없음` : `${truncText(tipTitle, 14)} (${msProg.pct}%)`) : (width >= 76 ? `${truncText(tipTitle, 12)} · ${taskBarPct}%` : truncText(tipTitle, 10)))}</span>
+                      ${needsOutsideLbl ? '' : `<span class="kdx-gantt-lbl">${critBadgeHtml}${esc(barLabelText)}</span>`}
                       <div class="gantt-handle right" data-handle="right"></div>
                     </div>
+                    ${showExtLbl ? `<div class="kdx-gantt-lbl-ext" style="${extStyle}"><span style="display:inline-flex;align-items:center;gap:4px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:600 10.5px var(--sans);color:${isCritBar ? 'var(--red)' : 'var(--text)'};background:var(--surface-2);padding:1px 4px;border-radius:3px">${isCritBar ? '<span style="color:var(--red);font-weight:800;font-size:9.5px;flex-shrink:0">막힘·늦음</span>' : ''}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(barLabelText)}</span></span></div>` : ''}
                     ${r.kind === 'milestone' && r.data.due_at ? `<div class="gantt-diamond" style="left:${Math.min(canvasWidth - 10, msToX(r.data.due_at) + 6)}px" title="목표 마감 (${esc(fmtDate(r.data.due_at))})"></div>` : ''}
                   </div>
                 `;
@@ -1025,6 +1227,16 @@
       state.wbsCurveMode = state.wbsCurveMode === 'ortho' ? 'curve' : 'ortho';
       renderWbsView(el);
     });
+    el.querySelectorAll('[data-wbs-forecast-filter]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const filterKind = b.dataset.wbsForecastFilter;
+      const mid = b.dataset.wbsForecastMs || '';
+      if (mid) state.milestoneId = mid;
+      state.wbsQuickFilter = filterKind === 'blocked' ? 'blocked' : 'overdue';
+      if (typeof syncUrlHashState === 'function') syncUrlHashState({ mode: 'replace' });
+      renderWbsView(el);
+    }));
     el.querySelectorAll('[data-wbs-qf]').forEach(b => b.addEventListener('click', () => {
       state.wbsQuickFilter = b.dataset.wbsQf;
       renderWbsView(el);
@@ -1515,9 +1727,9 @@
             ${totalDayCnt > 3 ? `<span class="cal-mob-cnt">+${totalDayCnt - 3}</span>` : ''}
           </div>
           ${dayMs.map(m => {
-            const dDays = Math.ceil((Number(m.due_at) - Date.now()) / DAY);
-            const dLbl = dDays >= 0 ? `${dDays}일 남음` : `${Math.abs(dDays)}일 지남`;
-            return `<div class="cal-ms-flag" draggable="true" data-cal-ms="${esc(m.milestone_id)}" title="${esc(m.title)}">◆ ${esc(truncText(m.title, 14))} · ${dLbl}</div>`;
+            const dm = wbsDueMeta(m.due_at);
+            const dLbl = dm ? (dm.isLate ? dm.dueBadge : (dm.daysLeft === 0 ? '오늘 마감' : `${dm.daysLeft}일 남음`)) : '';
+            return `<div class="cal-ms-flag" draggable="true" data-cal-ms="${esc(m.milestone_id)}" title="${esc(m.title)}">◆ ${esc(truncText(m.title, 14))}${dLbl ? ` · ${dLbl}` : ''}</div>`;
           }).join('')}
           ${dayTasks.slice(0, state.calMode === 'week' ? 8 : 3).map(t => {
             const isSel = state.selected?.id === t.task_id;

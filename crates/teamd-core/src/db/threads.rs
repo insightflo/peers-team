@@ -1841,7 +1841,175 @@ pub fn add_task_comment(
         "evidence_ref": evidence_ref,
         "created_at": ts,
         "entry_kind": kind,
+        "delivered_at": Value::Null,
+        "delivered_to": Value::Null,
+        "read_at": Value::Null,
+        "read_by": Value::Null,
+        "delivery_status": "pending",
     }))
+}
+
+/// Canonical delivery state for a `task_comments` row (`pending` -> `delivered` -> `read`).
+pub fn comment_delivery_status(delivered_at: Option<i64>, read_at: Option<i64>) -> &'static str {
+    if read_at.is_some() {
+        "read"
+    } else if delivered_at.is_some() {
+        "delivered"
+    } else {
+        "pending"
+    }
+}
+
+/// Atomically claim and mark undelivered direct notes on `task_id` for delivery to
+/// `recipient_host_id` (intended to be attached to a heartbeat response).
+///
+/// Eligible rows are non-`worklog` entries (`comment`, `decision`, `blocker`) that have not
+/// yet been delivered and were not authored by `recipient_host_id` itself (to prevent echo).
+/// Notes are returned in FIFO order (`created_at ASC, comment_id ASC`), capped at `1..=50`.
+pub fn deliver_pending_task_notes(
+    conn: &Connection,
+    task_id: &str,
+    recipient_host_id: &str,
+    limit: usize,
+) -> Result<Vec<Value>, DbError> {
+    let task_clean = task_id.trim();
+    let recipient_clean = recipient_host_id.trim();
+    if task_clean.is_empty() || recipient_clean.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cap = limit.clamp(1, 50) as i64;
+    let ts = now_ms();
+
+    with_transaction(conn, |c| {
+        let rows = query_maps(
+            c,
+            "SELECT comment_id, task_id, author, body, mentions, evidence_ref,
+                    created_at, entry_kind, delivered_at, delivered_to, read_at, read_by
+               FROM task_comments
+              WHERE task_id = ?1
+                AND delivered_at IS NULL
+                AND entry_kind != 'worklog'
+                AND lower(trim(author)) != lower(trim(?2))
+              ORDER BY created_at ASC, comment_id ASC
+              LIMIT ?3",
+            &[
+                SqlValue::Text(task_clean.to_string()),
+                SqlValue::Text(recipient_clean.to_string()),
+                SqlValue::Integer(cap),
+            ],
+        )?;
+
+        let mut delivered = Vec::with_capacity(rows.len());
+        for mut row in rows {
+            let Some(comment_id) = map_str(&row, "comment_id").map(str::to_string) else {
+                continue;
+            };
+            let updated = c.execute(
+                "UPDATE task_comments
+                    SET delivered_at = ?1,
+                        delivered_to = ?2
+                  WHERE comment_id = ?3
+                    AND delivered_at IS NULL",
+                rusqlite::params![ts, recipient_clean, comment_id],
+            )?;
+            if updated == 0 {
+                continue;
+            }
+            let mentions = parse_json_str(row.get("mentions"), Value::Array(Vec::new()));
+            let read_at = map_i64(&row, "read_at");
+            row.insert("mentions".into(), mentions);
+            row.insert("delivered_at".into(), Value::from(ts));
+            row.insert("delivered_to".into(), Value::from(recipient_clean));
+            row.insert(
+                "delivery_status".into(),
+                Value::from(comment_delivery_status(Some(ts), read_at)),
+            );
+            delivered.push(Value::Object(row));
+        }
+        Ok(delivered)
+    })
+}
+
+/// Mark one or more task notes as read by `reader_host_id`.
+///
+/// Preserves monotonicity: existing `delivered_at` / `read_at` timestamps are never overwritten,
+/// and acknowledging an undelivered note also stamps `delivered_at` so `read` always implies
+/// `delivered`.
+pub fn ack_task_notes(
+    conn: &Connection,
+    task_id: &str,
+    reader_host_id: &str,
+    comment_ids: &[String],
+) -> Result<Vec<Value>, DbError> {
+    let task_clean = task_id.trim();
+    let reader_clean = reader_host_id.trim();
+    if task_clean.is_empty() {
+        return Err(DbError::Validation("task_id is required.".to_string()));
+    }
+    if reader_clean.is_empty() {
+        return Err(DbError::Validation("reader_host_id is required.".to_string()));
+    }
+    let task_exists = query_one_map(
+        conn,
+        "SELECT 1 AS x FROM tasks WHERE task_id = ?1",
+        &[SqlValue::Text(task_clean.to_string())],
+    )?;
+    if task_exists.is_none() {
+        return Err(DbError::NotFound(format!("Task not found: {task_clean}")));
+    }
+
+    let cleaned_ids: Vec<String> = comment_ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if cleaned_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let ts = now_ms();
+    with_transaction(conn, |c| {
+        let mut results = Vec::new();
+        for cid in &cleaned_ids {
+            let changed = c.execute(
+                "UPDATE task_comments
+                    SET delivered_at = COALESCE(delivered_at, ?1),
+                        delivered_to = COALESCE(delivered_to, ?2),
+                        read_at      = COALESCE(read_at, ?1),
+                        read_by      = COALESCE(read_by, ?2)
+                  WHERE task_id = ?3
+                    AND comment_id = ?4",
+                rusqlite::params![ts, reader_clean, task_clean, cid],
+            )?;
+            if changed == 0 {
+                continue;
+            }
+            if let Some(row) = query_one_map(
+                c,
+                "SELECT comment_id, task_id, delivered_at, delivered_to, read_at, read_by
+                   FROM task_comments
+                  WHERE task_id = ?1 AND comment_id = ?2",
+                &[
+                    SqlValue::Text(task_clean.to_string()),
+                    SqlValue::Text(cid.clone()),
+                ],
+            )? {
+                let delivered_at = map_i64(&row, "delivered_at");
+                let read_at = map_i64(&row, "read_at");
+                results.push(json!({
+                    "comment_id": row.get("comment_id").cloned().unwrap_or(Value::Null),
+                    "task_id": row.get("task_id").cloned().unwrap_or(Value::Null),
+                    "delivered_at": delivered_at,
+                    "delivered_to": row.get("delivered_to").cloned().unwrap_or(Value::Null),
+                    "read_at": read_at,
+                    "read_by": row.get("read_by").cloned().unwrap_or(Value::Null),
+                    "delivery_status": comment_delivery_status(delivered_at, read_at),
+                }));
+            }
+        }
+        Ok(results)
+    })
 }
 
 fn format_blocked_subtitle(

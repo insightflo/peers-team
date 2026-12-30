@@ -604,7 +604,7 @@ pub(super) fn handle_post(
     // POST /heartbeat
     if path == "/heartbeat" {
         let token = req.bearer_token().unwrap_or("");
-        let (device_host_id, mut updated, wrote_target_head) = {
+        let (device_host_id, mut updated, wrote_target_head, delivered_note_ids, acked_note_ids) = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             let device = match evidence::authenticate_device_token(&conn, token) {
                 Ok(Some(d)) => d,
@@ -770,6 +770,8 @@ pub(super) fn handle_post(
                 Some("work")
             };
 
+            let ack_ids_input =
+                crate::mcp::claim::parse_ack_comment_ids(body.get("ack_comment_ids"));
             match state_machine::record_heartbeat_with_head(
                 &conn,
                 task_id,
@@ -809,7 +811,25 @@ pub(super) fn handle_post(
                         skipped_fork_id,
                         skipped_target_head,
                     );
-                    (host_id, u, eff_target_head.is_some())
+                    let (delivered_ids, acked_ids) = if can_write_link {
+                        let acked = crate::mcp::claim::ack_notes_quietly(
+                            &conn,
+                            task_id,
+                            &host_id,
+                            &ack_ids_input,
+                        );
+                        let delivered = crate::mcp::claim::deliver_and_attach_pending_notes(
+                            &conn,
+                            task_id,
+                            &host_id,
+                            &mut u,
+                        );
+                        (delivered, acked)
+                    } else {
+                        u["pending_notes"] = json!([]);
+                        (Vec::new(), Vec::new())
+                    };
+                    (host_id, u, eff_target_head.is_some(), delivered_ids, acked_ids)
                 }
                 Err(e) => return db_err_response(e),
             }
@@ -820,14 +840,38 @@ pub(super) fn handle_post(
             .map(str::trim)
             .unwrap_or("");
         if wrote_target_head && !hb_task_id.is_empty() && reevaluate_pending_link_evidence(state, hb_task_id) {
+            let pending_notes = updated.get("pending_notes").cloned();
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            if let Ok(Some(refreshed)) = db::get_task(&conn, hb_task_id) {
+            if let Ok(Some(mut refreshed)) = db::get_task(&conn, hb_task_id) {
+                if let Some(notes) = pending_notes {
+                    refreshed["pending_notes"] = notes;
+                }
                 updated = refreshed;
             }
         }
         let hint_snapshot = updated.clone();
         crate::mcp::claim::attach_target_head_hint(&mut updated, &hint_snapshot);
 
+        if !acked_note_ids.is_empty() {
+            state.publish(
+                "task_notes_acked",
+                Some(json!({
+                    "task_id": hb_task_id,
+                    "host_id": device_host_id,
+                    "comment_ids": acked_note_ids,
+                })),
+            );
+        }
+        if !delivered_note_ids.is_empty() {
+            state.publish(
+                "task_notes_delivered",
+                Some(json!({
+                    "task_id": hb_task_id,
+                    "host_id": device_host_id,
+                    "comment_ids": delivered_note_ids,
+                })),
+            );
+        }
         state.publish(
             "heartbeat",
             Some(json!({
@@ -1033,6 +1077,70 @@ pub(super) fn handle_post(
             Some(json!({"task_id": created.get("task_id").cloned().unwrap_or(Value::Null)})),
         );
         return HttpResponse::json(201, created);
+    }
+
+    // POST /api/tasks/<id>/comments/ack
+    if parts.len() == 5
+        && parts[0] == "api"
+        && parts[1] == "tasks"
+        && parts[3] == "comments"
+        && parts[4] == "ack"
+    {
+        let task_id = parts[2];
+        let ids_value = body
+            .get("comment_ids")
+            .or_else(|| body.get("ack_comment_ids"));
+        if !matches!(ids_value, Some(Value::Array(_))) {
+            return HttpResponse::json(
+                400,
+                json!({"error": "comment_ids must be an array of comment IDs."}),
+            );
+        }
+        let comment_ids = crate::mcp::claim::parse_ack_comment_ids(ids_value);
+        let reader_host_id = match access {
+            RequestAccess::Machine { host_id, .. } => host_id.clone(),
+            _ => body
+                .get("reader_host_id")
+                .or_else(|| body.get("host_id"))
+                .or_else(|| body.get("reader"))
+                .or_else(|| body.get("actor"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("human")
+                .to_string(),
+        };
+        let acked = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::ack_task_notes(&conn, task_id, &reader_host_id, &comment_ids) {
+                Ok(rows) => rows,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        let acked_ids: Vec<String> = acked
+            .iter()
+            .filter_map(|row| row.get("comment_id").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect();
+        if !acked_ids.is_empty() {
+            state.publish(
+                "task_notes_acked",
+                Some(json!({
+                    "task_id": task_id,
+                    "host_id": reader_host_id,
+                    "comment_ids": acked_ids,
+                })),
+            );
+        }
+        return HttpResponse::json(
+            200,
+            json!({
+                "ok": true,
+                "task_id": task_id,
+                "reader_host_id": reader_host_id,
+                "acked": acked,
+            }),
+        );
     }
 
     // POST /api/tasks/<id>/comments
