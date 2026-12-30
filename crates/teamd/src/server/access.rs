@@ -8,6 +8,7 @@ pub(super) fn is_auth_exempt(method: &str, path: &str) -> bool {
         ("GET", "/health" | "/" | "/team.html" | "/web/team.html" | "/join" | "/me" | "/me.css" | "/me.js") => true,
         ("POST", "/join/preview" | "/join/redeem") => true,
         ("GET", "/api/auth/me") => true,
+        ("GET", "/api/push/config") => true,
         ("GET", "/api/access/session") => true,
         ("POST", "/api/access/exchange") => true,
         ("POST", "/api/auth/login" | "/api/auth/logout") => true,
