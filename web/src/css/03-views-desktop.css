@@ -1855,7 +1855,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   display:grid;place-items:center;font:700 10.5px var(--mono);
 }
 .tc-qbtn:hover{background:var(--charcoal);color:var(--charcoal-text)}
-.kanban-col{transition:border-color .14s,background .14s}
+.kanban-col{transition:border-color .14s}
 .kanban-col.drop-over{border:2px dashed var(--cyan);background:var(--cyan-bg)}
 .kanban-col.wip-exceeded{border:1px solid var(--amber-bd)}
 .kanban-col.collapsed-col{

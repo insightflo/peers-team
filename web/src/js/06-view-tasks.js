@@ -1089,9 +1089,11 @@
     });
     el.querySelector('#kanbanQuickAddForm')?.addEventListener('submit', async e => {
       e.preventDefault();
+      const form = e.currentTarget;
       const inp = el.querySelector('#kanbanQuickAddInp');
+      const btn = form?.querySelector('button[type="submit"]');
       const title = (inp?.value || '').trim();
-      if (!title) return;
+      if (!title || form?.dataset.inFlight === '1') return;
       const pid = activeProjectIdFallback();
       const projAreas = (state.areas || []).filter(a => !pid || a.project_id === pid);
       const areaId = (f.area && projAreas.some(a => a.area_id === f.area && a.approved_by))
@@ -1113,22 +1115,32 @@
         return;
       }
       const targetMsId = state.milestoneId ? String(state.milestoneId).trim() : null;
-      try {
-        const created = await api('/api/tasks', {
-          method: 'POST',
-          body: JSON.stringify({
-            project_id: pid,
-            milestone_id: targetMsId,
-            area_id: areaId,
-            title,
-            priority: 'P1',
-          }),
-        });
-        inp.value = '';
-        if (typeof wbsShowQuickAddToast === 'function') wbsShowQuickAddToast(created, title, targetMsId);
-        else toast(`할일 "${title}" 추가됨`, 'ok');
-        await refreshAll();
-      } catch (err) { toast(err.message, 'err'); }
+      const idemKey = (typeof makeIdempotencyKey === 'function') ? (form.dataset.idemKey || makeIdempotencyKey()) : `qa-${Date.now()}`;
+      form.dataset.idemKey = idemKey;
+      form.dataset.inFlight = '1';
+      const doSubmit = async () => {
+        try {
+          const created = await api('/api/tasks', {
+            method: 'POST',
+            headers: (typeof idempotencyHeaders === 'function') ? idempotencyHeaders(idemKey) : { 'X-Idempotency-Key': idemKey },
+            body: JSON.stringify({
+              project_id: pid,
+              milestone_id: targetMsId,
+              area_id: areaId,
+              title,
+              priority: 'P1',
+            }),
+          });
+          delete form.dataset.idemKey;
+          inp.value = '';
+          if (typeof wbsShowQuickAddToast === 'function') wbsShowQuickAddToast(created, title, targetMsId);
+          else toast(`할일 "${title}" 추가됨`, 'ok');
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
+        finally { delete form.dataset.inFlight; }
+      };
+      if (typeof runWithSubmitGuard === 'function' && btn) await runWithSubmitGuard(btn, doSubmit, { busyLabel: '…' });
+      else await doSubmit();
     });
 
     // 멀티 선택 체크박스 & 일괄 상태 전이
@@ -1212,9 +1224,11 @@
     });
     el.querySelector('#tblQuickAddForm')?.addEventListener('submit', async e => {
       e.preventDefault();
+      const form = e.currentTarget;
       const inp = el.querySelector('#tblQuickAddInp');
+      const btn = form?.querySelector('button[type="submit"]');
       const title = (inp?.value || '').trim();
-      if (!title) return;
+      if (!title || form?.dataset.inFlight === '1') return;
       const pid = activeProjectIdFallback();
       const projAreas = (state.areas || []).filter(a => !pid || a.project_id === pid);
       const areaId = (f.area && projAreas.some(a => a.area_id === f.area && a.approved_by))
@@ -1236,22 +1250,32 @@
         return;
       }
       const targetMsId = state.milestoneId ? String(state.milestoneId).trim() : null;
-      try {
-        const created = await api('/api/tasks', {
-          method: 'POST',
-          body: JSON.stringify({
-            project_id: pid,
-            milestone_id: targetMsId,
-            area_id: areaId,
-            title,
-            priority: f.priority || 'P1',
-          }),
-        });
-        inp.value = '';
-        if (typeof wbsShowQuickAddToast === 'function') wbsShowQuickAddToast(created, title, targetMsId);
-        else toast(`할일 "${title}" 추가됨`, 'ok');
-        await refreshAll();
-      } catch (err) { toast(err.message || String(err), 'err'); }
+      const idemKey = (typeof makeIdempotencyKey === 'function') ? (form.dataset.idemKey || makeIdempotencyKey()) : `tqa-${Date.now()}`;
+      form.dataset.idemKey = idemKey;
+      form.dataset.inFlight = '1';
+      const doSubmit = async () => {
+        try {
+          const created = await api('/api/tasks', {
+            method: 'POST',
+            headers: (typeof idempotencyHeaders === 'function') ? idempotencyHeaders(idemKey) : { 'X-Idempotency-Key': idemKey },
+            body: JSON.stringify({
+              project_id: pid,
+              milestone_id: targetMsId,
+              area_id: areaId,
+              title,
+              priority: f.priority || 'P1',
+            }),
+          });
+          delete form.dataset.idemKey;
+          inp.value = '';
+          if (typeof wbsShowQuickAddToast === 'function') wbsShowQuickAddToast(created, title, targetMsId);
+          else toast(`할일 "${title}" 추가됨`, 'ok');
+          await refreshAll();
+        } catch (err) { toast(err.message || String(err), 'err'); }
+        finally { delete form.dataset.inFlight; }
+      };
+      if (typeof runWithSubmitGuard === 'function' && btn) await runWithSubmitGuard(btn, doSubmit, { busyLabel: '저장하는 중…' });
+      else await doSubmit();
     });
     el.querySelector('#btnTaskCols')?.addEventListener('click', e => {
       e.stopPropagation();
