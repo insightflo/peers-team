@@ -152,6 +152,45 @@ fn attach_device_presence(task: &mut Value, now: i64) {
         .and_then(Value::as_str)
         .is_some_and(|s| STUCK_ELIGIBLE_TASK_STATUSES.contains(&s));
 
+    // Signal-alive but no-progress detection (`last_progress_at` is distinct from `last_heartbeat`).
+    let last_progress_at = obj.get("last_progress_at").and_then(Value::as_i64);
+    let created_at = obj.get("created_at").and_then(Value::as_i64);
+    if !obj.contains_key("last_progress_at") {
+        obj.insert("last_progress_at".into(), Value::Null);
+    }
+    if !is_human && is_stuck_eligible {
+        if let Some(ref_ts) = last_progress_at.or(created_at).filter(|&v| v > 0) {
+            let elapsed_ms = now.saturating_sub(ref_ts).max(0);
+            let mins = elapsed_ms / 60_000;
+            let is_no_progress = elapsed_ms >= no_progress_warn_ms();
+            obj.insert("no_progress".into(), Value::from(is_no_progress));
+            obj.insert(
+                "no_progress_minutes".into(),
+                if is_no_progress {
+                    Value::from(mins)
+                } else {
+                    Value::Null
+                },
+            );
+            obj.insert(
+                "no_progress_reason".into(),
+                if is_no_progress {
+                    Value::from(format!("{mins}분째 소식 없음"))
+                } else {
+                    Value::Null
+                },
+            );
+        } else {
+            obj.insert("no_progress".into(), Value::from(false));
+            obj.insert("no_progress_minutes".into(), Value::Null);
+            obj.insert("no_progress_reason".into(), Value::Null);
+        }
+    } else {
+        obj.insert("no_progress".into(), Value::from(false));
+        obj.insert("no_progress_minutes".into(), Value::Null);
+        obj.insert("no_progress_reason".into(), Value::Null);
+    }
+
     if is_human || dev_status.is_none() {
         obj.insert("device_presence".into(), Value::Null);
         obj.insert("device_silent".into(), Value::from(false));
@@ -1197,14 +1236,20 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
         return Err(DbError::Validation("Task title is required.".to_string()));
     }
 
-    let area_ref = data_str_trimmed(obj, "area_id");
-    if area_ref.is_empty() {
-        return Err(DbError::Validation("area_id is required.".to_string()));
-    }
-
     let req_project_id = data_opt_str(obj, "project_id").filter(|s| !s.is_empty());
-    let area = resolve_area_row(conn, &area_ref, req_project_id.as_deref())?
-        .ok_or_else(|| DbError::Validation(format!("Unknown area: {area_ref}")))?;
+    let area_ref = data_str_trimmed(obj, "area_id");
+    let area = if area_ref.is_empty() {
+        let target_pid = match req_project_id.clone() {
+            Some(pid) => pid,
+            None => default_project_id(conn)?.ok_or_else(|| {
+                DbError::Validation("area_id or project_id is required.".to_string())
+            })?,
+        };
+        ensure_default_all_area(conn, &target_pid)?
+    } else {
+        resolve_area_row(conn, &area_ref, req_project_id.as_deref())?
+            .ok_or_else(|| DbError::Validation(format!("Unknown area: {area_ref}")))?
+    };
 
     let area_name = map_str(&area, "name").unwrap_or("").to_string();
     let area_id = map_str(&area, "area_id").unwrap_or("").to_string();
@@ -1383,7 +1428,7 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
                 title, priority, start_at, due_at, depends_on, sort_order,
                 assignee_id, assignee_kind, assignee_person_id, verifier_id,
                 status, attempt, broker_msg_id, fork_id, target_head, branch,
-                pr_number, merge_sha, lease_until, last_heartbeat, reworks,
+                pr_number, merge_sha, lease_until, last_heartbeat, last_progress_at, reworks,
                 close_reason, created_by, created_at, updated_at,
                 description, spec_url, spec_path, issue_url, issue_number,
                 acceptance_criteria_json,
@@ -1393,11 +1438,11 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
                 ?6, ?7, ?8, ?9, ?10, ?11,
                 ?12, ?13, ?14, ?15,
                 ?16, ?17, ?18, ?19, ?20, ?21,
-                ?22, ?23, ?24, ?25, ?26,
-                ?27, ?28, ?29, ?30,
-                ?31, ?32, ?33, ?34, ?35,
-                ?36,
-                ?37, ?38, ?39
+                ?22, ?23, ?24, ?25, ?26, ?27,
+                ?28, ?29, ?30, ?31,
+                ?32, ?33, ?34, ?35, ?36,
+                ?37,
+                ?38, ?39, ?40
             )",
             rusqlite::params![
                 task_id,
@@ -1425,6 +1470,7 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
                 merge_sha,
                 lease_until,
                 last_heartbeat,
+                ts,
                 reworks,
                 close_reason,
                 created_by,
@@ -2139,6 +2185,7 @@ pub fn transition_task(
                      ELSE target_head_stage
                  END,
                  updated_at = ?10,
+                 last_progress_at = ?10,
                  version = version + 1
              WHERE task_id = ?11",
             rusqlite::params![
@@ -2267,6 +2314,115 @@ pub fn transition_task(
         }
     }
     Ok(updated)
+}
+
+/// Return the latest owner return feedback for a task currently back in `running` status
+/// after a `verifying` handover (`member_check_return` comment / `owner_return` transition).
+///
+/// Returns `Ok(None)` when the task is not `running`, or when no return feedback occurred
+/// after the latest transition into `verifying`.
+pub fn latest_member_return_feedback(
+    conn: &Connection,
+    task_id: &str,
+) -> Result<Option<Value>, DbError> {
+    let status: Option<String> = conn
+        .query_row(
+            "SELECT status FROM tasks WHERE task_id = ?1",
+            [task_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if status.as_deref() != Some("running") {
+        return Ok(None);
+    }
+
+    let last_verifying: Option<(i64, i64)> = conn
+        .query_row(
+            "SELECT seq, at FROM task_audit
+             WHERE task_id = ?1
+               AND event = 'transition'
+               AND json_extract(detail, '$.to') = 'verifying'
+             ORDER BY seq DESC
+             LIMIT 1",
+            [task_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let (last_verifying_seq, last_verifying_at) = last_verifying.unwrap_or((0, 0));
+
+    let owner_return: Option<(String, i64, Option<String>)> = conn
+        .query_row(
+            "SELECT actor, at, json_extract(detail, '$.reason')
+             FROM task_audit
+             WHERE task_id = ?1
+               AND seq > ?2
+               AND event = 'transition'
+               AND json_extract(detail, '$.to') = 'running'
+               AND json_extract(detail, '$.via') = 'owner_return'
+             ORDER BY seq DESC
+             LIMIT 1",
+            rusqlite::params![task_id, last_verifying_seq],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+
+    if let Some((by, at, reason_opt)) = owner_return {
+        if let Some(note) = reason_opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            return Ok(Some(json!({
+                "note": note,
+                "by": by,
+                "at": at,
+            })));
+        }
+        let comment: Option<(String, String, i64)> = conn
+            .query_row(
+                "SELECT body, author, created_at FROM task_comments
+                 WHERE task_id = ?1
+                   AND evidence_ref = 'member_check_return'
+                   AND created_at >= ?2
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT 1",
+                rusqlite::params![task_id, last_verifying_at],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((body, author, created_at)) = comment {
+            let note = body.trim();
+            if !note.is_empty() {
+                return Ok(Some(json!({
+                    "note": note,
+                    "by": author,
+                    "at": created_at,
+                })));
+            }
+        }
+        return Ok(None);
+    }
+
+    let comment: Option<(String, String, i64)> = conn
+        .query_row(
+            "SELECT body, author, created_at FROM task_comments
+             WHERE task_id = ?1
+               AND evidence_ref = 'member_check_return'
+               AND created_at > ?2
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT 1",
+            rusqlite::params![task_id, last_verifying_at],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(comment.and_then(|(body, author, created_at)| {
+        let note = body.trim();
+        if note.is_empty() {
+            None
+        } else {
+            Some(json!({
+                "note": note,
+                "by": author,
+                "at": created_at,
+            }))
+        }
+    }))
 }
 
 /// Hint shown when a task has a `fork_id` but no meaningful commit hash in `target_head`.
@@ -2403,6 +2559,7 @@ pub fn set_task_target_head(
              target_head_host = ?3,
              target_head_at = ?4,
              target_head_stage = ?5,
+             last_progress_at = ?6,
              updated_at = ?6
          WHERE task_id = ?7",
         rusqlite::params![

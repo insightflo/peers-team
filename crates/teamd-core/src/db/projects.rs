@@ -513,6 +513,7 @@ pub fn create_project(conn: &Connection, data: &Value) -> Result<Value, DbError>
                 ts,
             ],
         )?;
+        insert_default_all_area_if_missing(c, &project_id, &default_branch, ts)?;
         Ok(())
     })?;
 
