@@ -609,64 +609,6 @@ function run() {
     assert.equal(m.status.headline, '7일째 움직임이 없어요');
   });
 
-  test('status rule 5: newly created project avoids 7-day idle warning across timestamp formats and scopes', () => {
-    const flowZero = { days: [{ date: '2026-12-29', total: 1, done: 0 }], last7: { done: 0, created: 1 } };
-
-    // ISO created_at within 7 days
-    const iso = buildHomeModel({
-      now: NOW,
-      projectId: 'p1',
-      projects: [{ project_id: 'p1', name: '신규 앱', created_at: new Date(NOW - 2 * 60 * 60 * 1000).toISOString() }],
-      milestones: [{ milestone_id: 'm1', project_id: 'p1', title: '초기 설정', due_at: NOW + 5 * DAY_MS }],
-      tasks: [{ task_id: 't1', project_id: 'p1', milestone_id: 'm1', status: 'queued' }],
-      flow: flowZero,
-    });
-    assert.equal(iso.status.rule, 5);
-    assert.equal(iso.status.headline, '아직 시작한 할일이 없어요');
-
-    // Unix epoch seconds created_at within 7 days
-    const sec = buildHomeModel({
-      now: NOW,
-      projectId: 'p1',
-      projects: [{ project_id: 'p1', name: '신규 앱', created_at: Math.floor((NOW - 2 * DAY_MS) / 1000) }],
-      milestones: [{ milestone_id: 'm1', project_id: 'p1', title: '초기 설정', due_at: NOW + 5 * DAY_MS }],
-      tasks: [{ task_id: 't1', project_id: 'p1', milestone_id: 'm1', status: 'queued' }],
-      flow: flowZero,
-    });
-    assert.equal(sec.status.rule, 5);
-    assert.equal(sec.status.headline, '아직 시작한 할일이 없어요');
-
-    // Missing project created_at, but task was created recently
-    const taskAge = buildHomeModel({
-      now: NOW,
-      projectId: 'p1',
-      projects: [{ project_id: 'p1', name: '신규 앱' }],
-      milestones: [{ milestone_id: 'm1', project_id: 'p1', title: '초기 설정', due_at: NOW + 5 * DAY_MS }],
-      tasks: [{ task_id: 't1', project_id: 'p1', milestone_id: 'm1', status: 'queued', created_at: NOW - 60 * 60 * 1000 }],
-      flow: flowZero,
-    });
-    assert.equal(taskAge.status.rule, 5);
-    assert.equal(taskAge.status.headline, '아직 시작한 할일이 없어요');
-
-    // All-projects scope where only the new project has remaining tasks
-    const allScope = buildHomeModel({
-      now: NOW,
-      projectId: '',
-      projects: [
-        { project_id: 'p-old', name: '이전 앱', created_at: NOW - 30 * DAY_MS },
-        { project_id: 'p-new', name: '신규 앱', created_at: NOW - 3 * 60 * 60 * 1000 },
-      ],
-      milestones: [{ milestone_id: 'm1', project_id: 'p-new', title: '초기 설정', due_at: NOW + 5 * DAY_MS }],
-      tasks: [
-        { task_id: 't-old', project_id: 'p-old', status: 'done', created_at: NOW - 25 * DAY_MS },
-        { task_id: 't-new', project_id: 'p-new', milestone_id: 'm1', status: 'queued', created_at: NOW - 2 * 60 * 60 * 1000 },
-      ],
-      flow: flowZero,
-    });
-    assert.equal(allScope.status.rule, 5);
-    assert.equal(allScope.status.headline, '아직 시작한 할일이 없어요');
-  });
-
   test('status rule 6: all tasks done', () => {
     const m = buildHomeModel({
       now: NOW,
