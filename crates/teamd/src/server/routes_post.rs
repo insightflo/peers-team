@@ -1867,6 +1867,48 @@ pub(super) fn handle_post(
         return HttpResponse::json(200, updated);
     }
 
+    // POST /api/areas/<id>/reject
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "areas" && parts[3] == "reject" {
+        let area_id = parts[2];
+        let rejected_by = body
+            .get("rejected_by")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| access.user().map(str::trim).filter(|s| !s.is_empty()))
+            .unwrap_or("human");
+        let reason = body.get("reason").and_then(Value::as_str);
+        let updated = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::reject_area(&conn, area_id, rejected_by, reason) {
+                Ok(u) => u,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish(
+            "area_rejected",
+            Some(json!({"area_id": updated.get("area_id").cloned().unwrap_or(Value::Null)})),
+        );
+        return HttpResponse::json(200, updated);
+    }
+
+    // POST /api/areas/<id>/restore
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "areas" && parts[3] == "restore" {
+        let area_id = parts[2];
+        let updated = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::restore_area(&conn, area_id) {
+                Ok(u) => u,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish(
+            "area_restored",
+            Some(json!({"area_id": updated.get("area_id").cloned().unwrap_or(Value::Null)})),
+        );
+        return HttpResponse::json(200, updated);
+    }
+
     // POST /api/threads/bulk-reply
     if path == "/api/threads/bulk-reply" {
         return handle_threads_bulk_reply(req, state, access, &body);
