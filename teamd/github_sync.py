@@ -660,11 +660,12 @@ def sync_project_branches(
                             UPDATE tasks
                             SET status = 'done',
                                 merge_sha = ?,
+                                last_progress_at = ?,
                                 version = version + 1,
                                 updated_at = ?
                             WHERE task_id = ?
                             """,
-                            (merge_commit_sha, ts, tid),
+                            (merge_commit_sha, ts, ts, tid),
                         )
                         ev_row = conn.execute(
                             """

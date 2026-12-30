@@ -27,6 +27,7 @@ EXPECTED_TABLES = {
     "milestone_audit",
     "threads",
     "thread_comments",
+    "idempotency_keys",
 }
 
 

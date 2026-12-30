@@ -160,16 +160,91 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
     def _send_cors_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header(
+            "Access-Control-Allow-Headers",
+            "Content-Type, Authorization, Idempotency-Key, X-Idempotency-Key",
+        )
+        self.send_header("Access-Control-Expose-Headers", "X-Idempotent-Replay")
 
-    def _send_json(self, status: int, data: Any) -> None:
+    def _send_json(
+        self,
+        status: int,
+        data: Any,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self._send_cors_headers()
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _extract_idempotency_key(self, body: dict[str, Any]) -> str | None:
+        hdr = self.headers.get("Idempotency-Key") or self.headers.get("X-Idempotency-Key")
+        if hdr is not None and hdr.strip():
+            return hdr.strip()
+        raw_body_key = body.get("idempotency_key")
+        if raw_body_key is None:
+            return None
+        if not isinstance(raw_body_key, str):
+            raise ValueError("idempotency_key must be a string.")
+        stripped = raw_body_key.strip()
+        return stripped or None
+
+    def _run_idempotent_post(
+        self,
+        scope: str,
+        body: dict[str, Any],
+        create_fn: Any,
+        publish_fn: Any,
+        status_code: int = HTTPStatus.CREATED,
+    ) -> None:
+        idem_key = self._extract_idempotency_key(body)
+        if idem_key is None:
+            with self.teamd.db_lock:
+                payload = create_fn()
+            publish_fn(payload)
+            self._send_json(status_code, payload)
+            return
+
+        req_hash = db.hash_idempotency_payload(body)
+        replayed = False
+        replay_status = int(status_code)
+        replay_payload: Any = None
+        with self.teamd.db_lock:
+            existing = db.get_idempotency_record(self.teamd.conn, scope, idem_key)
+            if existing is not None:
+                if existing["request_hash"] != req_hash:
+                    raise db.ConflictError(
+                        f"Idempotency-Key '{idem_key}' was already used with a different request payload."
+                    )
+                replayed = True
+                replay_status = int(existing["status_code"])
+                replay_payload = json.loads(existing["response_json"])
+            else:
+                payload = create_fn()
+                db.store_idempotency_record(
+                    self.teamd.conn,
+                    scope,
+                    idem_key,
+                    req_hash,
+                    int(status_code),
+                    payload,
+                )
+
+        if replayed:
+            self._send_json(
+                replay_status,
+                replay_payload,
+                extra_headers={"X-Idempotent-Replay": "true"},
+            )
+            return
+        publish_fn(payload)
+        self._send_json(status_code, payload)
 
     def _send_html(self, status: int, html_bytes: bytes) -> None:
         self.send_response(status)
@@ -482,17 +557,26 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/projects":
-                with self.teamd.db_lock:
-                    created = db.create_project(self.teamd.conn, body)
-                self.teamd.bus.publish(
-                    "project_created", {"project_id": created["project_id"]}
+                def _create_project() -> dict[str, Any]:
+                    return {"project": db.create_project(self.teamd.conn, body)}
+
+                def _publish_project(payload: dict[str, Any]) -> None:
+                    self.teamd.bus.publish(
+                        "project_created", {"project_id": payload["project"]["project_id"]}
+                    )
+
+                self._run_idempotent_post(
+                    "POST /api/projects",
+                    body,
+                    _create_project,
+                    _publish_project,
                 )
-                self._send_json(HTTPStatus.CREATED, {"project": created})
                 return
 
             if path == "/api/milestones":
                 notify_agents = bool(body.get("notify_agents", False))
-                with self.teamd.db_lock:
+
+                def _create_milestone() -> dict[str, Any]:
                     created = db.create_milestone(self.teamd.conn, body)
                     if notify_agents:
                         broadcast_info = broker_mod.broadcast_milestone_to_broker(
@@ -503,14 +587,23 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                         created["last_broadcast_at"] = broadcast_info["last_broadcast_at"]
                         created["notified_count"] = broadcast_info["notified_count"]
                         created["broadcast"] = broadcast_info
-                self.teamd.bus.publish(
-                    "milestone_created",
-                    {
-                        "milestone_id": created["milestone_id"],
-                        "notified_count": created.get("notified_count", 0),
-                    },
+                    return created
+
+                def _publish_milestone(payload: dict[str, Any]) -> None:
+                    self.teamd.bus.publish(
+                        "milestone_created",
+                        {
+                            "milestone_id": payload["milestone_id"],
+                            "notified_count": payload.get("notified_count", 0),
+                        },
+                    )
+
+                self._run_idempotent_post(
+                    "POST /api/milestones",
+                    body,
+                    _create_milestone,
+                    _publish_milestone,
                 )
-                self._send_json(HTTPStatus.CREATED, created)
                 return
 
             # POST /api/milestones/<id>/broadcast
@@ -547,10 +640,19 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                         return
                 create_body = dict(body)
                 create_body["is_human"] = is_human
-                with self.teamd.db_lock:
-                    created = db.create_task(self.teamd.conn, create_body)
-                self.teamd.bus.publish("task_created", {"task_id": created["task_id"]})
-                self._send_json(HTTPStatus.CREATED, created)
+
+                def _create_task() -> dict[str, Any]:
+                    return db.create_task(self.teamd.conn, create_body)
+
+                def _publish_task(payload: dict[str, Any]) -> None:
+                    self.teamd.bus.publish("task_created", {"task_id": payload["task_id"]})
+
+                self._run_idempotent_post(
+                    "POST /api/tasks",
+                    body,
+                    _create_task,
+                    _publish_task,
+                )
                 return
 
             # POST /api/tasks/<id>/assign
@@ -763,10 +865,20 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/threads":
-                with self.teamd.db_lock:
-                    created = db.create_thread(self.teamd.conn, body)
-                self.teamd.bus.publish("thread_created", {"thread_id": created["thread_id"]})
-                self._send_json(HTTPStatus.CREATED, created)
+                def _create_thread() -> dict[str, Any]:
+                    return db.create_thread(self.teamd.conn, body)
+
+                def _publish_thread(payload: dict[str, Any]) -> None:
+                    self.teamd.bus.publish(
+                        "thread_created", {"thread_id": payload["thread_id"]}
+                    )
+
+                self._run_idempotent_post(
+                    "POST /api/threads",
+                    body,
+                    _create_thread,
+                    _publish_thread,
+                )
                 return
 
             # POST /api/threads/<id>/comments
