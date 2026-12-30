@@ -178,11 +178,55 @@
     return { status: '', priority: '', area: '', assignee: '', host: '', late: false, blockedOnly: false, withPrOnly: false, mineOnly: false, ids: [] };
   }
 
+  function tasksFormatDueKo(dueAt, nowMs = Date.now()) {
+    if (dueAt === null || dueAt === undefined || dueAt === '') return '';
+    if (typeof formatDueKo === 'function') {
+      const formatted = formatDueKo(dueAt);
+      if (formatted) return String(formatted);
+    }
+    const ms = Number(dueAt);
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    const dueDate = new Date(ms);
+    if (Number.isNaN(dueDate.getTime())) return '';
+    const today = new Date(nowMs);
+    today.setHours(0, 0, 0, 0);
+    const dueDay = new Date(dueDate.getFullYear(), dueDate.getMonth(), dueDate.getDate());
+    const diffDays = Math.round((dueDay.getTime() - today.getTime()) / 86400000);
+    if (diffDays < 0) return `${Math.abs(diffDays)}일 지남`;
+    if (diffDays === 0) return '오늘';
+    if (diffDays === 1) return '내일';
+    if (diffDays <= 7) return `${diffDays}일 남음`;
+    return `${dueDate.getMonth() + 1}월 ${dueDate.getDate()}일`;
+  }
+
+  function tasksSubjectParticle(word) {
+    const s = String(word || '').trim();
+    if (!s) return '이';
+    const ch = s.charCodeAt(s.length - 1);
+    if (ch >= 0xAC00 && ch <= 0xD7A3) return ((ch - 0xAC00) % 28 === 0) ? '가' : '이';
+    return '이';
+  }
+
+  function tasksClearSearchInputUi() {
+    state.search = '';
+    const sInp = document.getElementById('globalSearchInput');
+    const sClr = document.getElementById('btnClearSearch');
+    const sKbd = document.getElementById('searchKbdHint');
+    if (sInp) sInp.value = '';
+    if (sClr) sClr.hidden = true;
+    if (sKbd) sKbd.hidden = false;
+  }
+
   function loadTaskBoardPrefs() {
-    let wip = { running: 4, verifying: 3, blocked: 2 };
+    let wip = {};
     try {
       const saved = JSON.parse(localStorage.getItem('pt.kanban.wip') || 'null');
-      if (saved && typeof saved === 'object') wip = { ...wip, ...saved };
+      if (saved && typeof saved === 'object') {
+        Object.entries(saved).forEach(([k, v]) => {
+          const n = Number(v);
+          if (Number.isFinite(n) && n > 0) wip[k] = n;
+        });
+      }
     } catch {}
     return {
       wip,
@@ -273,9 +317,11 @@
     const isSel = inspOpen && state.selected && state.selected.id === t.task_id;
     const isChecked = Boolean(state.selectedTasks && state.selectedTasks.has(t.task_id));
     const prefs = loadTaskBoardPrefs();
+    const isDoneCard = isTaskProgressDoneStatus(t.status);
+    const isCancelledCard = String(t.status || '').toLowerCase() === 'cancelled';
     const isOneWay = t.merge_danger_door === 'one-way' || t.priority === 'P0';
     const nextSt = nextQuickStatus(t.status);
-    const canCancelCard = t.status !== 'cancelled' && !isTaskProgressDoneStatus(t.status);
+    const canCancelCard = !isCancelledCard && !isDoneCard;
     const pickupOrder = (cardOpts && Number.isInteger(cardOpts.pickupIndex)) ? cardOpts.pickupIndex : null;
     const pickupTotal = (cardOpts && Number.isInteger(cardOpts.pickupTotal)) ? cardOpts.pickupTotal : 0;
     const uxiCtx = [];
@@ -286,11 +332,17 @@
     const uxiAssigneeHtml = tasksAssigneeDisplayHtml(t);
     const isBlockedCard = t.status === 'blocked' || t.status === 'failed';
     const isLateCard = tasksIsLate(t);
+    const dueLabel = tasksFormatDueKo(t.due_at);
+    const dueBadgeHtml = isLateCard
+      ? `<span class="badge warn tabular-nums" title="${dueLabel ? `마감: ${esc(fmtIsoInput(t.due_at))}` : '마감 지남'}">${esc(dueLabel || '늦음')}</span>`
+      : (dueLabel && !isDoneCard && !isCancelledCard
+        ? `<span class="badge ${dueLabel === '오늘' || dueLabel === '내일' ? 'warn' : ''} tc-due tabular-nums" title="마감: ${esc(fmtIsoInput(t.due_at))}">${esc(dueLabel)}</span>`
+        : '');
     const prBadgeHtml = t.pr_number
       ? refHtml({ kind: 'pr', id: String(t.pr_number), label: `PR #${t.pr_number}`, cls: 'badge cyan tc-id', title: `PR #${t.pr_number} 상세 열기` })
       : '';
     return `
-      <div class="task-card ${isSel ? 'selected' : ''} ${isChecked ? 'is-checked' : ''} ${prefs.compact ? 'compact-card' : ''}" data-task-id="${esc(t.task_id)}" data-ref="task:${esc(t.task_id)}"${pickupOrder !== null ? ` data-pickup-idx="${pickupOrder}"` : ''} draggable="true">
+      <div class="task-card ${isSel ? 'selected' : ''} ${isChecked ? 'is-checked' : ''} ${isDoneCard ? 'is-done' : ''} ${isCancelledCard ? 'is-cancelled' : ''} ${prefs.compact ? 'compact-card' : ''}" data-task-id="${esc(t.task_id)}" data-ref="task:${esc(t.task_id)}" data-nav-row="task:${esc(t.task_id)}"${pickupOrder !== null ? ` data-pickup-idx="${pickupOrder}"` : ''} draggable="true">
         ${nextSt ? `<div class="tc-hover-bar">
           <button type="button" class="tc-qbtn" data-tc-adv="${esc(t.task_id)}" data-tc-next="${esc(nextSt)}" title="다음 단계(${esc(tasksStatusLabel(nextSt))})로 옮기기" aria-label="다음 단계로 옮기기">→</button>
         </div>` : ''}
@@ -301,15 +353,15 @@
             </label>
             ${pickupOrder !== null ? `<span class="badge cyan tabular-nums" title="에이전트가 가져갈 순서 ${pickupOrder + 1}번째" aria-label="가져갈 순서 ${pickupOrder + 1}번째">${pickupOrder + 1}</span>` : ''}
             ${areaColorBadge(t.area_name || t.area_id)}
-            ${isOneWay ? `<span class="badge danger" title="중요 / P0">꼭 확인</span>` : `<span class="badge">${esc(t.priority || 'P1')}</span>`}
-            ${isLateCard ? `<span class="badge warn">늦음</span>` : ''}
+            ${isOneWay ? `<span class="badge danger" title="중요 / P0">꼭 확인</span>` : ''}
+            ${dueBadgeHtml}
             ${isTaskQuietOrStuck(t) ? `<span class="badge warn" title="${esc(taskStuckReasonKo(t))}">신호 없음</span>` : ''}
             ${!isTaskQuietOrStuck(t) && t.no_progress === true ? `<span class="badge warn tabular-nums" title="${esc(taskNoProgressReasonKo(t))}">${esc(taskNoProgressReasonKo(t))}</span>` : ''}
             ${t.status === 'human_closed' ? statusBadge('human_closed') : ''}
           </div>
           ${prBadgeHtml}
         </div>
-        <div class="tc-title task-title">${esc(t.title)}</div>
+        <button type="button" class="tc-title task-title" data-tc-open="${esc(t.task_id)}" style="text-align:left;width:100%;padding:0;margin:0;background:transparent;border:0;color:inherit">${esc(t.title)}</button>
         ${isBlockedCard ? `<div class="tc-block-reason muted" style="font-size:11px;margin-top:3px">막힌 까닭: ${esc(resolveBlockReasonLabel(t))}</div>` : ''}
         ${uxiCtx.length ? `<div class="uxi-card-ctx">${uxiCtx.map(c => `<span class="uxi-ctx-chip">${c.icon ? `${icoSvg(c.icon, 11)} ` : ''}${esc(c.text)}</span>`).join('')}</div>` : ''}
         <div class="tc-foot">
@@ -340,6 +392,9 @@
     const nowMs = Date.now();
     const pid = activeProjectIdFallback();
 
+    const allProjectCountable = (state.tasks || []).filter(tasksIsCountable);
+    const searchQuery = String(state.search || '').trim();
+    const hasSearch = searchQuery.length > 0;
     const rawBaseTasks = state.tasks.filter(t => matchSearch(t.task_id, t.title, t.assignee_id, t.assignee_person_id, t.assignee_person, t.assignee_name, t.area_name, t.branch || t.branch_name));
     const countableBase = rawBaseTasks.filter(tasksIsCountable);
     const activeIds = tasksNormalizeIdsFacet(f.ids);
@@ -378,8 +433,6 @@
       return blkDiff || (prioRank(a.priority) - prioRank(b.priority)) || Number(b.updated_at || 0) - Number(a.updated_at || 0);
     });
 
-    // 홈의 "하는 중" 세는 법 하나로 통일 (countableBase 기준, 필터 전/후 일관성)
-    const liveTasks = countableBase.filter(t => (!state.milestoneId || String(t.milestone_id || '') === String(state.milestoneId)) && tasksIsDoing(t));
     const effectiveAssignee = f.assignee || (f.host ? (f.host === '__unassigned__' ? '__unassigned__' : `host:${f.host}`) : '');
     const activeFacetCount = [f.status, f.priority, f.area, effectiveAssignee, state.milestoneId || '', f.late ? '1' : '', f.blockedOnly ? '1' : '', f.withPrOnly ? '1' : '', f.mineOnly ? '1' : '', activeIds.length > 0 ? '1' : ''].filter(Boolean).length;
 
@@ -452,16 +505,16 @@
             <thead><tr><th style="width:28px"><input type="checkbox" class="tc-chk" id="chkAllTasksTbl" ${tasks.length > 0 && tasks.every(t => state.selectedTasks.has(t.task_id)) ? 'checked' : ''} aria-label="표 전체 선택"></th>${plnCols.id ? '<th>번호</th>' : ''}${plnCols.assignee ? '<th>담당</th>' : ''}${plnCols.area ? '<th>영역</th>' : ''}<th>할일</th>${plnCols.priority ? '<th>중요도</th>' : ''}${plnCols.status ? '<th>상태</th>' : ''}${plnCols.pr ? '<th>PR</th>' : ''}${plnCols.due ? '<th>마감</th>' : ''}</tr></thead>
             <tbody>
               ${tasks.length ? tasks.map(t => `
-                <tr data-task-id="${esc(t.task_id)}" data-ref="task:${esc(t.task_id)}" style="cursor:pointer" class="${state.selectedTasks.has(t.task_id) ? 'active-row' : ''}">
+                <tr data-task-id="${esc(t.task_id)}" data-ref="task:${esc(t.task_id)}" data-nav-row="task:${esc(t.task_id)}" style="cursor:pointer" class="${state.selectedTasks.has(t.task_id) ? 'active-row' : ''}">
                   <td><input type="checkbox" class="tc-chk" data-tc-chk="${esc(t.task_id)}" ${state.selectedTasks.has(t.task_id) ? 'checked' : ''} aria-label="${esc(t.title)} 선택"></td>
                   ${plnCols.id ? `<td class="mono muted">${esc(fmtHumanId(t.task_id, 'task'))}</td>` : ''}
                   ${plnCols.assignee ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="assignee" data-task-id="${esc(t.task_id)}" title="눌러서 담당 바꾸기" aria-haspopup="menu">${tasksAssigneeDisplayHtml(t)}</button></td>` : ''}
                   ${plnCols.area ? `<td>${(t.area_id && t.area_name !== '공용' && t.area_name !== '공통') ? refHtml({ kind: 'area', id: t.area_id, label: t.area_name || t.area_id, cls: 'pt-ref-inline' }) : `<span data-noref="${esc(t.area_name || 'area')}">${esc(t.area_name || '-')}</span>`}</td>` : ''}
-                  <td><b>${esc(t.title)}</b>${tasksIsLate(t, nowMs) ? ' <span class="badge warn">늦음</span>' : ''}</td>
+                  <td><button type="button" class="tc-title task-title" data-tc-open="${esc(t.task_id)}" style="text-align:left;padding:0;margin:0;background:transparent;border:0;color:inherit;font-weight:700">${esc(t.title)}</button>${tasksIsLate(t, nowMs) ? ' <span class="badge warn">늦음</span>' : ''}</td>
                   ${plnCols.priority ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="priority" data-task-id="${esc(t.task_id)}" title="눌러서 중요도 바꾸기" aria-haspopup="menu"><span class="badge">${esc(t.priority)}</span></button></td>` : ''}
                   ${plnCols.status ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="status" data-task-id="${esc(t.task_id)}" title="눌러서 상태 바꾸기" aria-haspopup="menu">${statusBadge(t.status)}</button></td>` : ''}
                   ${plnCols.pr ? `<td class="mono tabular-nums">${t.pr_number ? refHtml({ kind: 'pr', id: String(t.pr_number), label: `#${t.pr_number}`, cls: 'pt-ref-inline' }) : '-'}</td>` : ''}
-                  ${plnCols.due ? `<td class="mono tabular-nums">${fmtDate(t.due_at)}</td>` : ''}
+                  ${plnCols.due ? `<td class="mono tabular-nums">${esc(tasksFormatDueKo(t.due_at, nowMs) || fmtDate(t.due_at))}</td>` : ''}
                 </tr>
               `).join('') : `<tr><td colspan="${plnVisibleCols}" class="muted" style="text-align:center;padding:24px">조건에 맞는 할일이 없어요.</td></tr>`}
             </tbody>
@@ -586,21 +639,44 @@
         { key: 'done', short: '끝남', label: '끝남', match: s => isTaskProgressDoneStatus(s) }
       ];
       state.kanbanExpandedCols = state.kanbanExpandedCols || new Set();
+      const mobColOrder = ['blocked', 'running', 'verifying', 'queued', 'done'];
+      const validMobCols = new Set(mobColOrder);
+      const mobCols = mobColOrder.map(k => cols.find(c => c.key === k)).filter(Boolean);
+      const savedMobCol = (() => {
+        try {
+          const v = localStorage.getItem('pt.tasks.mobCol') || '';
+          return validMobCols.has(v) ? v : '';
+        } catch { return ''; }
+      })();
+      const hasBlockedTask = tasks.some(t => t.status === 'blocked' || t.status === 'failed');
+      const activeMobCol = savedMobCol || (hasBlockedTask ? 'blocked' : 'running');
       const mobPillsHtml = `<div class="mob-kanban-pills" id="mobKanbanPills" role="tablist" aria-label="칸반 상태 열 이동">
-        ${cols.map((c, idx) => {
+        ${mobCols.map(c => {
           const cnt = tasks.filter(t => c.match(t.status)).length;
-          return `<button type="button" class="mob-kanban-pill ${idx === 0 ? 'active' : ''}" data-mob-kcol="${c.key}" role="tab" aria-selected="${idx === 0 ? 'true' : 'false'}">${c.short} <span class="mono tabular-nums">${cnt}</span>${c.key === 'done' && cancelledItems.length > 0 ? ` <span class="muted tabular-nums">· 취소 ${cancelledItems.length}</span>` : ''}</button>`;
+          const isActive = c.key === activeMobCol;
+          return `<button type="button" class="mob-kanban-pill ${isActive ? 'active' : ''}" data-mob-kcol="${c.key}" role="tab" aria-selected="${isActive ? 'true' : 'false'}">${c.short} <span class="mono tabular-nums">${cnt}</span>${c.key === 'done' && cancelledItems.length > 0 ? ` <span class="muted tabular-nums">· 취소 ${cancelledItems.length}</span>` : ''}</button>`;
         }).join('')}
       </div>`;
       const queuedOrdered = tasks.filter(t => cols[0].match(t.status)).slice().sort(tasksPickupCompare);
       const colDot = { queued: '', running: 'ok pulse', verifying: 'cyan', blocked: 'danger', done: 'ok' };
-      bodyHtml = `${mobPillsHtml}<div class="kanban-cols-5" id="kanbanColsWrap" style="${prefs.hideEmpty ? 'display:flex;gap:10px;align-items:stretch' : ''}">${cols.map(c => {
+      const doneCutoffMs = nowMs - 7 * 86400000;
+      const getTaskDoneAt = t => Number(t.completed_at || t.closed_at || t.updated_at || t.created_at || 0);
+      bodyHtml = `${mobPillsHtml}<div class="kanban-cols-5" id="kanbanColsWrap" data-mob-active-col="${esc(activeMobCol)}" style="${prefs.hideEmpty ? 'display:flex;gap:10px;align-items:stretch' : ''}">${cols.map(c => {
         const items = c.key === 'queued' ? queuedOrdered : tasks.filter(t => c.match(t.status));
         const hasVisibleCancelled = c.key === 'done' && cancelledItems.length > 0;
         const limit = Number(prefs.wip[c.key] || 0);
         const overWip = limit > 0 && items.length > limit;
         const autoCollapsed = prefs.hideEmpty && items.length === 0 && !hasVisibleCancelled && !state.kanbanExpandedCols.has(c.key);
         const isCollapsed = state.kanbanCollapsedCols.has(c.key) || autoCollapsed;
+        let visibleItems = items;
+        let olderDoneCount = 0;
+        if (c.key === 'done' && !hasSearch) {
+          const older = items.filter(t => getTaskDoneAt(t) < doneCutoffMs);
+          olderDoneCount = older.length;
+          if (!state.kanbanShowAllDone && olderDoneCount > 0) {
+            visibleItems = items.filter(t => getTaskDoneAt(t) >= doneCutoffMs);
+          }
+        }
         return `
           <div class="kanban-col ${overWip ? 'wip-exceeded' : ''} ${isCollapsed ? 'collapsed-col' : ''}" data-drop-col="${c.key}" style="${prefs.hideEmpty && !isCollapsed ? 'flex:1;min-width:190px' : ''}">
             <div class="kanban-col-head">
@@ -610,7 +686,7 @@
                 <span>${c.label}</span>
               </span>
               <span style="display:inline-flex;align-items:center;gap:4px">
-                <button type="button" class="kanban-wip-pill tabular-nums ${overWip ? 'over' : ''}" data-edit-wip="${c.key}" title="눌러서 동시 한도 바꾸기 (현재 ${items.length}${limit ? '/' + limit : ''})">${items.length}${limit ? `/${limit}` : ''}${overWip ? ' !' : ''}</button>
+                <button type="button" class="kanban-wip-pill tabular-nums ${overWip ? 'over' : ''}" data-edit-wip="${c.key}" title="눌러서 동시 한도 바꾸기 (현재 ${items.length}${limit > 0 ? '/' + limit : ''})">${items.length}${limit > 0 ? `/${limit}` : ''}${overWip ? ' !' : ''}</button>
                 ${hasVisibleCancelled ? `<span class="badge tabular-nums" title="취소된 할일은 전체 수에서 빠집니다">취소 ${cancelledItems.length}</span>` : ''}
                 ${c.key === 'queued'
                   ? `<button type="button" class="mob-col-qadd-btn" id="btnMobQuickAddToggle" aria-expanded="${state.mobQuickAddOpen ? 'true' : 'false'}" aria-label="빠른 할일 추가 토글">+</button>`
@@ -619,11 +695,14 @@
             </div>
             <div class="kanban-col-body">
               ${c.key === 'queued' && items.length > 0 ? `<div class="muted" style="font-size:11px;padding:0 2px 4px">위에서부터 에이전트가 가져가요 · 끌거나 ↑↓로 바꾸기</div>` : ''}
-              ${items.length ? (c.key === 'queued' ? items.map((t, i) => taskCardHtml(t, { pickupIndex: i, pickupTotal: items.length })).join('') : items.map(t => taskCardHtml(t)).join('')) : (hasVisibleCancelled ? '' : `
+              ${visibleItems.length ? (c.key === 'queued' ? visibleItems.map((t, i) => taskCardHtml(t, { pickupIndex: i, pickupTotal: visibleItems.length })).join('') : visibleItems.map(t => taskCardHtml(t)).join('')) : ((hasVisibleCancelled || olderDoneCount > 0) ? '' : `
                 <div class="kanban-empty-col">
                   <span>항목 없음</span>
                   <button type="button" class="btn sm" data-col-add-task="${c.key}" style="width:100%">+ 이 상태에 할일 추가</button>
                 </div>`)}
+              ${c.key === 'done' && olderDoneCount > 0 ? (state.kanbanShowAllDone
+                ? `<button type="button" class="btn xs ghost" data-toggle-old-done="0" style="width:100%;margin-top:4px;color:var(--soft)">이전 끝난 할일 접기</button>`
+                : `<button type="button" class="btn xs ghost" data-toggle-old-done="1" style="width:100%;margin-top:4px;color:var(--soft)">이전 끝난 할일 ${olderDoneCount}개 더 보기</button>`) : ''}
               ${hasVisibleCancelled ? `<div class="muted tabular-nums" style="font-size:11px;margin-top:6px;padding-top:6px;border-top:1px dashed var(--line)">취소 ${cancelledItems.length}</div>${cancelledItems.map(t => taskCardHtml(t)).join('')}` : ''}
               ${c.key === 'queued' ? `
                 <form class="kanban-quick-add ${state.mobQuickAddOpen ? '' : 'mob-qadd-hidden'}" id="kanbanQuickAddForm">
@@ -654,30 +733,36 @@
         </div>
       </div>` : '';
 
-    const firstLive = liveTasks[0];
-    const firstLiveOwner = firstLive ? (isHumanAssignedTask(firstLive) ? resolvePeerDisplayName(firstLive.assignee_person_id || firstLive.assignee_person || '', firstLive) : (resolvePeerDisplayName(firstLive.assignee_id || '', firstLive) || tasksHostDisplayName(firstLive.assignee_host) || '컴퓨터')) : '';
-    const liveTickerText = liveTasks.length
-      ? `하는 중 ${liveTasks.length}건 · ${firstLiveOwner} · ${truncText(firstLive.title, 22)}${liveTasks.length > 1 ? ` 외 ${liveTasks.length - 1}` : ''}`
-      : '하는 중 0건';
+    const emptyBoxHtml = (() => {
+      if (tasks.length > 0) return '';
+      if (hasSearch || hasAnyFilter) {
+        const emptyTitle = hasSearch
+          ? `'${searchQuery}'${tasksSubjectParticle(searchQuery)} 들어간 할일이 없어요.`
+          : '조건에 맞는 할일이 없어요.';
+        const emptyHint = allProjectCountable.length > 0
+          ? `할일 ${allProjectCountable.length}개에서 찾았어요.`
+          : '검색어나 필터를 지우면 전체 할일을 볼 수 있어요.';
+        return `
+          <div class="empty-state-box" role="status">
+            <b>${esc(emptyTitle)}</b>
+            <span>${esc(emptyHint)}</span>
+            <div class="empty-state-acts">
+              <button type="button" class="btn sm primary" data-empty-act="clear-search-and-facets">검색/필터 지우기</button>
+              <button type="button" class="btn sm" data-empty-act="new-task">+ 새 할일</button>
+            </div>
+          </div>`;
+      }
+      return renderEmptyCoachingBox({
+        title: '아직 등록된 할일이 없어요',
+        hint: '첫 할일을 만들면 연결된 컴퓨터가 받아서 바로 시작해요.',
+        ctaAttr: 'data-empty-act="new-task"',
+        ctaLabel: '+ 새 할일 만들기',
+        guideTab: 'quickstart'
+      });
+    })();
 
     el.innerHTML = `
       <div class="tasks-view-root ${state.mobTaskSelectMode ? 'mob-select-mode' : ''}" style="display:flex;flex-direction:column;gap:6px;min-width:0">
-      <div class="live-strip tasks-live-strip" id="tasksLiveStrip" role="button" tabindex="0" aria-label="하는 중인 할일 보기">
-        <span class="dot ok pulse" aria-hidden="true"></span>
-        <span class="live-mob-ticker tabular-nums">${esc(liveTickerText)}</span>
-        <span class="live-mob-chev" aria-hidden="true">›</span>
-        <span class="live-desk-badges" style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <b class="tabular-nums">하는 중 (${liveTasks.length})</b>
-          ${liveTasks.length ? liveTasks.slice(0, 6).map(t => {
-            const age = t.last_heartbeat ? fmtTimeAgo(t.last_heartbeat) : '하는 중';
-            const ownerName = isHumanAssignedTask(t)
-              ? resolvePeerDisplayName(t.assignee_person_id || t.assignee_person || '', t)
-              : (resolvePeerDisplayName(t.assignee_id || '', t) || tasksHostDisplayName(t.assignee_host) || '컴퓨터');
-            return `<button type="button" class="badge pt-ref" data-ref="task:${esc(t.task_id)}" data-task-id="${esc(t.task_id)}"><span class="dot ok pulse" style="width:6px;height:6px"></span> ${esc(ownerName)} · ${esc(truncText(t.title, 20))} (${esc(age)})</button>`;
-          }).join('') : '<span class="muted">지금 하는 중인 할일이 없어요.</span>'}
-        </span>
-      </div>
-
       <div class="toolbar tasks-toolbar">
         <div class="toolbar-left mob-scroll-strip">
           <div class="seg-pill" id="taskModeSwitch">
@@ -735,48 +820,12 @@
         </div>
       </div>
 
-      ${tasks.length === 0 ? renderEmptyCoachingBox({
-        title: countableBase.length === 0 ? '아직 등록된 할일이 없어요' : '조건에 맞는 할일이 없어요',
-        hint: countableBase.length === 0
-          ? '첫 할일을 만들면 연결된 컴퓨터가 받아서 바로 시작해요.'
-          : '거르기 조건이나 검색어를 지우면 전체 할일을 볼 수 있어요.',
-        ctaAttr: countableBase.length === 0 ? 'data-empty-act="new-task"' : 'data-empty-act="clear-task-facets"',
-        ctaLabel: countableBase.length === 0 ? '+ 새 할일 만들기' : '거르기 초기화',
-        guideTab: 'quickstart'
-      }) : ''}
+      ${emptyBoxHtml}
 
       ${bodyHtml}
       ${bulkBarHtml}
       </div>
     `;
-
-    // 모바일 실시간 티커 탭 -> 하는 중인 할일 시트
-    el.querySelector('#tasksLiveStrip')?.addEventListener('click', e => {
-      if (!isMobileViewport()) return;
-      if (e.target.closest('[data-task-id]')) return;
-      const body = liveTasks.length
-        ? liveTasks.map(t => {
-            const age = t.last_heartbeat ? fmtTimeAgo(t.last_heartbeat) : '하는 중';
-            const ownerName = isHumanAssignedTask(t)
-              ? resolvePeerDisplayName(t.assignee_person_id || t.assignee_person || '', t)
-              : (resolvePeerDisplayName(t.assignee_id || '', t) || tasksHostDisplayName(t.assignee_host) || '컴퓨터');
-            return `<button type="button" class="mob-sheet-row" data-mob-live-tid="${esc(t.task_id)}">
-              <span style="min-width:0;flex:1">
-                <b>${esc(ownerName)}</b><br>
-                <small style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title)}</small>
-              </span>
-              <span class="badge ok">${esc(age)}</span>
-            </button>`;
-          }).join('')
-        : '<div class="muted" style="padding:12px 4px;font-size:14px">지금 하는 중인 할일이 없어요.</div>';
-      openMobActionSheet(`하는 중 (${liveTasks.length})`, body, '', sheetBody => {
-        sheetBody.querySelectorAll('[data-mob-live-tid]').forEach(b => b.addEventListener('click', () => {
-          const tid = b.dataset.mobLiveTid;
-          closeMobActionSheet();
-          if (tid) openRef({ kind: 'task', id: tid });
-        }));
-      });
-    });
 
     el.querySelector('#btnMobTaskSelect')?.addEventListener('click', () => {
       state.mobTaskSelectMode = !state.mobTaskSelectMode;
@@ -793,6 +842,13 @@
       }
     });
 
+    el.querySelector('[data-empty-act="clear-search-and-facets"]')?.addEventListener('click', () => {
+      tasksClearSearchInputUi();
+      state.taskFacets = tasksEmptyFacets();
+      state.milestoneId = '';
+      syncUrlHashState({ mode: 'replace' });
+      renderTasksView(el);
+    });
     el.querySelector('[data-empty-act="clear-task-facets"]')?.addEventListener('click', () => {
       el.querySelector('#btnClearTaskFacets')?.click();
     });
@@ -960,12 +1016,29 @@
       openMobActionSheet('할일 거르기 · 정렬 · 보기', renderChips(), footHtml, bindSheet);
     });
 
-    // R05-02: 칸반 모바일 상태 점프 필 & 스크롤 동기화
+    // R05-02: 칸반 모바일 상태 점프 필 & 스크롤 동기화 + 급한 칸 기본 선택([2-06])
     const kanbanWrap = el.querySelector('#kanbanColsWrap');
     const kanbanPills = el.querySelectorAll('#mobKanbanPills [data-mob-kcol]');
     if (kanbanWrap && kanbanPills.length) {
+      const saveMobCol = key => {
+        try { if (key) localStorage.setItem('pt.tasks.mobCol', key); } catch {}
+      };
+      const initMobCol = kanbanWrap.dataset.mobActiveCol || '';
+      if (isMobileViewport() && initMobCol && state._lastScrolledMobCol !== initMobCol) {
+        const initColEl = kanbanWrap.querySelector(`.kanban-col[data-drop-col="${initMobCol}"]`);
+        if (initColEl) {
+          requestAnimationFrame(() => {
+            const left = Math.max(0, initColEl.offsetLeft - Math.max(0, (kanbanWrap.clientWidth - initColEl.offsetWidth) / 2));
+            kanbanWrap.scrollLeft = left;
+          });
+          state._lastScrolledMobCol = initMobCol;
+        }
+      }
+      let mobScrollSaveTimer = null;
       kanbanPills.forEach(pill => pill.addEventListener('click', () => {
         const key = pill.dataset.mobKcol;
+        saveMobCol(key);
+        state._lastScrolledMobCol = key;
         const col = kanbanWrap.querySelector(`.kanban-col[data-drop-col="${key}"]`);
         if (col) col.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
         kanbanPills.forEach(p => {
@@ -990,8 +1063,27 @@
           p.classList.toggle('active', on);
           p.setAttribute('aria-selected', on ? 'true' : 'false');
         });
+        clearTimeout(mobScrollSaveTimer);
+        mobScrollSaveTimer = setTimeout(() => {
+          state._lastScrolledMobCol = bestKey;
+          saveMobCol(bestKey);
+        }, 180);
       }, { passive: true });
     }
+
+    el.querySelectorAll('[data-toggle-old-done]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      state.kanbanShowAllDone = b.dataset.toggleOldDone === '1';
+      renderTasksView(el);
+    }));
+
+    el.querySelectorAll('[data-tc-open]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const tid = b.dataset.tcOpen;
+      if (tid) openRef({ kind: 'task', id: tid });
+    }));
 
     // R05-10: 빈 칸반 열 1탭 추가 버튼
     el.querySelectorAll('[data-col-add-task]').forEach(b => b.addEventListener('click', e => {

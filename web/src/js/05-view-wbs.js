@@ -357,8 +357,43 @@
     return { label: resolved, isHuman, unassigned: false };
   }
 
+  function wbsIsDoneOrCancelledStatus(st) {
+    const s = String(st || '').trim().toLowerCase();
+    return s === 'done' || s === 'human_closed' || s === 'cancelled';
+  }
+
+  function wbsTaskUrgencyRank(t, nowMs = Date.now()) {
+    const st = String(t && t.status || '').trim().toLowerCase();
+    if (st === 'blocked' || st === 'failed') return 0;
+    const isLate = Boolean(t && t.due_at && Number(t.due_at) < nowMs && !wbsIsDoneOrCancelledStatus(st));
+    if (isLate) return 0;
+    if (st === 'running' || st === 'dispatched' || st === 'accepted') return 1;
+    if (st === 'verifying' || st === 'verified') return 2;
+    return 3;
+  }
+
+  function wbsSubjectParticle(word) {
+    const s = String(word || '').trim();
+    if (!s) return '이';
+    const ch = s.charCodeAt(s.length - 1);
+    if (ch >= 0xAC00 && ch <= 0xD7A3) return ((ch - 0xAC00) % 28 === 0) ? '가' : '이';
+    return '이';
+  }
+
+  function wbsClearSearchInputUi() {
+    state.search = '';
+    const sInp = document.getElementById('globalSearchInput');
+    const sClr = document.getElementById('btnClearSearch');
+    const sKbd = document.getElementById('searchKbdHint');
+    if (sInp) sInp.value = '';
+    if (sClr) sClr.hidden = true;
+    if (sKbd) sKbd.hidden = false;
+  }
+
   function buildWbsRows() {
     const wbs = state.wbs || { milestones: [], unscheduled_tasks: [], edges: [], range: {} };
+    state.wbsDoneExpanded = state.wbsDoneExpanded || new Set();
+    const nowMs = Date.now();
     const activeMsId = getActiveWbsMilestoneFilter();
     const milestones = activeMsId
       ? (wbs.milestones || []).filter(ms => String(ms.milestone_id || '') === activeMsId)
@@ -367,6 +402,14 @@
       ? (wbs.unscheduled_tasks || []).filter(t => String(t.milestone_id || '') === activeMsId)
       : (wbs.unscheduled_tasks || []);
     const rows = [];
+    const compareRemaining = (a, b) => {
+      const uDiff = wbsTaskUrgencyRank(a, nowMs) - wbsTaskUrgencyRank(b, nowMs);
+      if (uDiff) return uDiff;
+      const sDiff = wbsSafeSortOrder(a.sort_order) - wbsSafeSortOrder(b.sort_order);
+      if (sDiff) return sDiff;
+      return (Number(a.created_at) || 0) - (Number(b.created_at) || 0);
+    };
+    const compareDone = (a, b) => (Number(b.updated_at || b.completed_at || 0) - Number(a.updated_at || a.completed_at || 0));
     milestones.forEach(ms => {
       const msCollapsed = state.wbsCollapsed.has(`M:${ms.milestone_id}`);
       rows.push({ kind: 'milestone', id: ms.milestone_id, data: ms, depth: 0, collapsed: msCollapsed });
@@ -391,22 +434,47 @@
             roots.push(t);
           }
         });
-        const walk = (t, depth) => {
+        const activeRoots = roots.filter(r => !wbsIsDoneOrCancelledStatus(r.status)).sort(compareRemaining);
+        const doneRoots = roots.filter(r => wbsIsDoneOrCancelledStatus(r.status)).sort(compareDone);
+        const collectSubRows = (t, depth, out) => {
           const nestedKids = Array.isArray(t.children) ? t.children : [];
           const flatKids = childrenMap.get(t.task_id) || [];
           const seen = new Set(nestedKids.map(k => k.task_id));
           const kids = [...nestedKids, ...flatKids.filter(k => !seen.has(k.task_id))];
           const collapsed = state.wbsCollapsed.has(`T:${t.task_id}`);
           if (matchSearch(t.task_id, t.title, t.area_name, t.assignee_id)) {
-            rows.push({ kind: 'task', id: t.task_id, data: t, depth, hasKids: kids.length > 0, collapsed });
+            out.push({ kind: 'task', id: t.task_id, data: t, depth, hasKids: kids.length > 0, collapsed });
           }
-          if (!collapsed) kids.forEach(k => walk(k, depth + 1));
+          if (!collapsed) {
+            kids.slice().sort(compareRemaining).forEach(k => collectSubRows(k, depth + 1, out));
+          }
         };
-        roots.forEach(r => walk(r, 1));
+        activeRoots.forEach(r => collectSubRows(r, 1, rows));
+        const doneRows = [];
+        doneRoots.forEach(r => collectSubRows(r, 1, doneRows));
+        if (doneRows.length > 0) {
+          const doneOpen = state.wbsDoneExpanded.has(String(ms.milestone_id));
+          rows.push({
+            kind: 'done-toggle',
+            id: `DONE:${ms.milestone_id}`,
+            milestoneId: String(ms.milestone_id),
+            count: doneRows.length,
+            open: doneOpen,
+            depth: 1,
+            data: { title: `끝난 할일 ${doneRows.length}개` }
+          });
+          if (doneOpen) doneRows.forEach(dr => rows.push(dr));
+        }
       }
     });
     if (unscheduled.length) {
-      unscheduled.forEach(t => {
+      const sortedUnsched = unscheduled.slice().sort((a, b) => {
+        const aDone = wbsIsDoneOrCancelledStatus(a.status);
+        const bDone = wbsIsDoneOrCancelledStatus(b.status);
+        if (aDone !== bDone) return aDone ? 1 : -1;
+        return aDone ? compareDone(a, b) : compareRemaining(a, b);
+      });
+      sortedUnsched.forEach(t => {
         if (matchSearch(t.task_id, t.title, t.area_name, t.assignee_id)) {
           rows.push({ kind: 'task', id: t.task_id, data: t, depth: 0, hasKids: false, collapsed: false });
         }
@@ -439,6 +507,7 @@
     const nowMs = Date.now();
     const DAY = 86400000;
     const isRowOverdue = r => {
+      if (r.kind === 'done-toggle') return false;
       if (r.kind === 'milestone' && r.data && r.data.health) {
         return r.data.health === 'late';
       }
@@ -455,6 +524,7 @@
     state.wbsCriticalOnly = Boolean(state.wbsCriticalOnly);
 
     const rows = allRows.filter(r => {
+      if (r.kind === 'done-toggle') return state.wbsQuickFilter === 'all';
       if (state.wbsQuickFilter === 'overdue') return isRowOverdue(r);
       if (state.wbsQuickFilter === 'blocked') return isRowBlocked(r);
       if (state.wbsQuickFilter === 'running') return isRowRunning(r);
@@ -465,6 +535,22 @@
     const msList = activeMsId
       ? (wbs.milestones || []).filter(m => String(m.milestone_id || '') === activeMsId)
       : (wbs.milestones || []);
+    const allProjectMs = wbs.milestones || [];
+    const allProjectTasksMap = new Map();
+    const collectAllUnfiltered = list => {
+      (list || []).forEach(t => {
+        if (!t || !t.task_id) return;
+        if (!allProjectTasksMap.has(t.task_id) && wbsIsCountableTask(t)) allProjectTasksMap.set(t.task_id, t);
+        if (Array.isArray(t.children) && t.children.length) collectAllUnfiltered(t.children);
+      });
+    };
+    allProjectMs.forEach(m => collectAllUnfiltered(m.tasks || []));
+    collectAllUnfiltered(wbs.unscheduled_tasks || []);
+    const allProjectTasksCount = allProjectTasksMap.size;
+    const allProjectTotalItems = allProjectMs.length + allProjectTasksCount;
+    const wbsSearchQuery = String(state.search || '').trim();
+    const wbsHasSearch = wbsSearchQuery.length > 0;
+    const wbsHasAnyFilter = wbsHasSearch || (state.wbsQuickFilter && state.wbsQuickFilter !== 'all') || Boolean(activeMsId);
     const countableTasksMap = new Map();
     const collectCountable = list => {
       (list || []).forEach(t => {
@@ -673,16 +759,25 @@
           ${rows.length ? rows.map(r => {
             const isSel = state.selected && state.selected.id === r.id;
             const pad = r.depth === 0 ? 6 : r.depth === 1 ? 14 : 14 + (r.depth - 1) * 14;
+            if (r.kind === 'done-toggle') {
+              return `
+                <div class="wbs-row wbs-done-toggle-row" data-wbs-done-row="${esc(r.milestoneId)}" data-noref="done-toggle">
+                  <div class="wbs-c-name" style="padding-left:${pad}px;--wbs-depth:${r.depth};grid-column:1 / -1">
+                    <button type="button" class="btn xs ghost" data-wbs-done-toggle="${esc(r.milestoneId)}" aria-expanded="${r.open ? 'true' : 'false'}" style="font-weight:600;color:var(--soft)">${r.open ? '▾' : '▸'} 끝난 할일 ${r.count}개</button>
+                  </div>
+                </div>
+              `;
+            }
             if (r.kind === 'milestone') {
               const m = r.data;
               const mp = readHubProgress(m);
               const mpLbl = fmtMilestoneProgressLabel(m);
               const dueChangeLbl = fmtMilestoneDueChangeLabel(m);
               return `
-                <div class="wbs-row wbs-ms-row ms-row ${isSel ? 'selected' : ''}" data-wbs-row="ms" data-id="${esc(m.milestone_id)}" data-ref="milestone:${esc(m.milestone_id)}">
+                <div class="wbs-row wbs-ms-row ms-row ${isSel ? 'selected' : ''}" data-wbs-row="ms" data-id="${esc(m.milestone_id)}" data-ref="milestone:${esc(m.milestone_id)}" data-nav-row="milestone:${esc(m.milestone_id)}">
                   <div class="wbs-c-name" style="padding-left:${pad}px;--wbs-depth:${r.depth}">
-                    <button class="btn xs ghost" data-wbs-toggle="M:${esc(m.milestone_id)}" style="width:18px;padding:0" aria-label="목표 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>
-                    <span class="wbs-title-txt" data-wbs-edit="ms:${esc(m.milestone_id)}" title="더블클릭으로 제목 수정">${esc(m.title)}</span>
+                    <button type="button" class="btn xs ghost" data-wbs-toggle="M:${esc(m.milestone_id)}" style="width:18px;padding:0" aria-label="목표 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>
+                    <button type="button" class="wbs-title-txt" data-wbs-open="ms:${esc(m.milestone_id)}" data-wbs-edit="ms:${esc(m.milestone_id)}" title="눌러서 상세 열기 · 더블클릭으로 제목 수정" style="text-align:left;padding:0;margin:0;background:transparent;border:0;color:inherit;min-width:0">${esc(m.title)}</button>
                     ${dueChangeLbl ? `<span class="wbs-due-change-note" title="${esc(dueChangeLbl)}">${esc(dueChangeLbl)}</span>` : ''}
                     ${m.last_broadcast_at ? `<span class="badge ok tabular-nums">${icoSvg('megaphone', 11)} ${m.notified_count || 0}</span>` : ''}
                     <span class="wbs-ms-pct-pill mob-only tabular-nums">${mp.total === 0 ? '할일 없음' : `${mp.pct}%`}</span>
@@ -713,11 +808,11 @@
               ? '<span class="muted">맡은 쪽 없음</span>'
               : (ownerInfo.isHuman ? `<span class="badge pt-human-badge">사람</span> ${esc(ownerInfo.label)}` : esc(ownerInfo.label));
             return `
-              <div class="wbs-row ${isSel ? 'selected' : ''}" data-wbs-row="task" data-id="${esc(t.task_id)}" data-task-id="${esc(t.task_id)}" data-ref="task:${esc(t.task_id)}">
+              <div class="wbs-row ${isSel ? 'selected' : ''}" data-wbs-row="task" data-id="${esc(t.task_id)}" data-task-id="${esc(t.task_id)}" data-ref="task:${esc(t.task_id)}" data-nav-row="task:${esc(t.task_id)}">
                 <div class="wbs-c-name" style="padding-left:${pad}px;--wbs-depth:${r.depth}">
                   ${r.depth >= 2 ? '<span class="wbs-indent-guide" aria-hidden="true"></span>' : ''}
-                  ${r.hasKids ? `<button class="btn xs ghost" data-wbs-toggle="T:${esc(t.task_id)}" style="width:18px;padding:0" aria-label="하위 할일 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>` : (r.depth >= 2 ? '' : '<span style="width:14px;display:inline-block;flex-shrink:0"></span>')}
-                  <span class="wbs-title-txt" data-wbs-edit="task:${esc(t.task_id)}" title="더블클릭으로 제목 수정: ${esc(t.title)}">${esc(t.title)}</span>
+                  ${r.hasKids ? `<button type="button" class="btn xs ghost" data-wbs-toggle="T:${esc(t.task_id)}" style="width:18px;padding:0" aria-label="하위 할일 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>` : (r.depth >= 2 ? '' : '<span style="width:14px;display:inline-block;flex-shrink:0"></span>')}
+                  <button type="button" class="wbs-title-txt" data-wbs-open="task:${esc(t.task_id)}" data-wbs-edit="task:${esc(t.task_id)}" title="눌러서 상세 열기 · 더블클릭으로 제목 수정: ${esc(t.title)}" style="text-align:left;padding:0;margin:0;background:transparent;border:0;color:inherit;min-width:0">${esc(t.title)}</button>
                   ${wbsCtx.length ? `<span class="uxi-card-ctx uxi-wbs-ctx">${wbsCtx.map(c => `<span class="uxi-ctx-chip">${esc(c)}</span>`).join('')}</span>` : ''}
                 </div>
                 <div class="wbs-c-owner" title="${esc(ownerInfo.label)}">${ownerHtml}</div>
@@ -735,13 +830,21 @@
                 </div>
               </div>
             `;
-          }).join('') : renderEmptyCoachingBox({
+          }).join('') : ((wbsHasAnyFilter && allProjectTotalItems > 0) ? `
+            <div class="empty-state-box" role="status">
+              <b>${esc(wbsHasSearch ? `'${wbsSearchQuery}'${wbsSubjectParticle(wbsSearchQuery)} 들어간 목표·할일이 없어요.` : '조건에 맞는 목표·할일이 없어요.')}</b>
+              <span>${esc(`목표 ${allProjectMs.length}개 · 할일 ${allProjectTasksCount}개에서 찾았어요.`)}</span>
+              <div class="empty-state-acts">
+                <button type="button" class="btn sm primary" data-wbs-clear-all="1">검색/필터 지우기</button>
+                <button type="button" class="btn sm" data-empty-act="new-task">+ 새 할일</button>
+              </div>
+            </div>` : renderEmptyCoachingBox({
             title: '아직 등록된 목표와 할일이 없어요',
             hint: '첫 목표를 만들면 일정과 의존성이 여기에 함께 표시돼요.',
             ctaAttr: 'data-empty-act="new-ms"',
             ctaLabel: '+ 새 목표 추가',
             guideTab: 'quickstart'
-          })}
+          }))}
         </div>
         <div class="wbs-splitter" id="wbsSplitter" role="separator" aria-orientation="vertical" aria-label="WBS 목록과 간트 너비 조절 (드래그, 더블클릭 초기화)" title="드래그하여 좌우 영역 크기 조절 (더블클릭 시 46% 초기화)"></div>
         <div class="wbs-right" id="wbsGanttScroll">
@@ -766,6 +869,9 @@
                 ${svgPaths}
               </svg>
               ${rows.map(r => {
+                if (r.kind === 'done-toggle') {
+                  return '<div class="gantt-row wbs-done-toggle-gantt" aria-hidden="true"></div>';
+                }
                 const s = r.data.start_at || r.data.created_at || minMs;
                 const e = r.data.due_at || (Number(s) + DAY * 2);
                 const left = Math.max(0, msToX(s));
@@ -822,6 +928,12 @@
         });
       });
     }
+    el.querySelectorAll('[data-wbs-cal-clear-all]').forEach(b => b.addEventListener('click', () => {
+      wbsClearSearchInputUi();
+      state.milestoneId = '';
+      if (typeof syncUrlHashState === 'function') syncUrlHashState({ mode: 'replace' });
+      renderWbsCalendarView(el);
+    }));
     el.querySelectorAll('#mobWbsSegSwitch button').forEach(b => b.addEventListener('click', () => {
       const seg = b.dataset.mobWbsSeg;
       const changed = state.mobWbsPane !== seg || (seg === 'calendar' && state.wbsViewMode !== 'calendar') || (seg !== 'calendar' && state.wbsViewMode === 'calendar');
@@ -972,6 +1084,30 @@
         panActive = false; ganttScrollEl.classList.remove('panning');
       }, { signal: panSig });
     }
+    el.querySelectorAll('[data-wbs-done-toggle]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const mid = String(b.dataset.wbsDoneToggle || '');
+      if (!mid) return;
+      state.wbsDoneExpanded = state.wbsDoneExpanded || new Set();
+      if (state.wbsDoneExpanded.has(mid)) state.wbsDoneExpanded.delete(mid);
+      else state.wbsDoneExpanded.add(mid);
+      renderWbsView(el);
+    }));
+    el.querySelectorAll('[data-wbs-clear-all]').forEach(b => b.addEventListener('click', () => {
+      wbsClearSearchInputUi();
+      state.wbsQuickFilter = 'all';
+      state.milestoneId = '';
+      if (typeof syncUrlHashState === 'function') syncUrlHashState({ mode: 'replace' });
+      renderWbsView(el);
+    }));
+    el.querySelectorAll('[data-wbs-open]').forEach(btn => btn.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const [kind, id] = String(btn.dataset.wbsOpen || '').split(':');
+      if (!id) return;
+      openRef({ kind: kind === 'ms' ? 'milestone' : 'task', id });
+    }));
     el.querySelectorAll('[data-wbs-toggle]').forEach(b => b.addEventListener('click', e => {
       e.stopPropagation();
       const k = b.dataset.wbsToggle;
@@ -1442,13 +1578,21 @@
         </div>
       </div>
 
-      ${(msList.length === 0 && filteredTasks.length === 0) ? renderEmptyCoachingBox({
+      ${(msList.length === 0 && filteredTasks.length === 0) ? ((String(state.search || '').trim() && allTasks.length > 0) ? `
+        <div class="empty-state-box" role="status">
+          <b>${esc(`'${String(state.search || '').trim()}'${wbsSubjectParticle(state.search)} 들어간 일정이 없어요.`)}</b>
+          <span>${esc(`할일 ${allTasks.filter(wbsIsCountableTask).length}개에서 찾았어요.`)}</span>
+          <div class="empty-state-acts">
+            <button type="button" class="btn sm primary" data-wbs-cal-clear-all="1">검색/필터 지우기</button>
+            <button type="button" class="btn sm" data-empty-act="new-task">+ 새 할일</button>
+          </div>
+        </div>` : renderEmptyCoachingBox({
         title: '캘린더에 표시할 일정이 없어요',
         hint: '목표를 추가하거나 빈 날짜 칸을 눌러 첫 일정을 만들어 보세요.',
         ctaAttr: 'data-empty-act="new-ms"',
         ctaLabel: '+ 새 목표 추가',
         guideTab: 'quickstart'
-      }) : ''}
+      })) : ''}
 
       <div class="cal-wrap">
         <div class="cal-dow-row">
@@ -1487,6 +1631,12 @@
       </section>
     `;
 
+    el.querySelectorAll('[data-wbs-cal-clear-all]').forEach(b => b.addEventListener('click', () => {
+      wbsClearSearchInputUi();
+      state.milestoneId = '';
+      if (typeof syncUrlHashState === 'function') syncUrlHashState({ mode: 'replace' });
+      renderWbsCalendarView(el);
+    }));
     el.querySelectorAll('#mobWbsSegSwitch button').forEach(b => b.addEventListener('click', () => {
       const seg = b.dataset.mobWbsSeg;
       if (seg === 'calendar') return;
