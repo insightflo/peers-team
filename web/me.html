@@ -42,6 +42,7 @@
             >
               <div class="account-menu-meta" id="refreshStatus" role="presentation" aria-live="polite"></div>
               <button type="button" class="account-menu-item" id="menuRefreshBtn" role="menuitem">목록 새로고침</button>
+              <button type="button" class="account-menu-item" id="menuOpenOtherDeviceBtn" role="menuitem">다른 기기에서 열기</button>
               <div class="account-menu-divider" role="separator"></div>
               <button type="button" class="account-menu-item is-danger" id="logoutBtn" role="menuitem">로그아웃</button>
             </div>
@@ -328,5 +329,35 @@
       </section>
     </div>
   </aside>
+
+  <div class="pair-dialog-backdrop" id="pairDeviceBackdrop" hidden></div>
+  <section
+    class="pair-dialog"
+    id="pairDeviceDialog"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="pairDeviceTitle"
+    hidden
+  >
+    <div class="pair-dialog-header">
+      <h2 class="pair-dialog-title" id="pairDeviceTitle">다른 기기에서 열기</h2>
+      <button type="button" class="btn btn-secondary btn-close" id="closePairDialogBtn" aria-label="다른 기기에서 열기 창 닫기">닫기</button>
+    </div>
+    <p class="pair-dialog-note">아래 1회용 코드나 링크로 다른 기기에서 열 수 있어요. <strong>5분 유효 · 1회용</strong>입니다.</p>
+    <p class="inline-error" id="pairDeviceError" role="alert" hidden></p>
+    <div class="pair-result" id="pairResultBox" hidden>
+      <div class="pair-code-box" id="pairCodeOutput" aria-label="1회용 페어링 코드"></div>
+      <div class="pair-countdown" id="pairCountdown" role="timer" aria-live="off"></div>
+      <p class="pair-link-text" id="pairLinkOutput"></p>
+      <div class="pair-actions">
+        <button type="button" class="btn btn-primary" id="copyPairCodeBtn">코드 복사</button>
+        <button type="button" class="btn btn-secondary" id="copyPairLinkBtn">링크 복사</button>
+      </div>
+      <span class="copy-status" id="pairCopyStatus" aria-live="polite"></span>
+    </div>
+    <div class="pair-dialog-footer">
+      <button type="button" class="btn btn-secondary" id="reissuePairBtn">새 코드 발급</button>
+    </div>
+  </section>
 </body>
 </html>
