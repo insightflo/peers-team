@@ -11737,3 +11737,193 @@ fn claim_task_and_heartbeat_report_same_area_overlaps_non_blocking() {
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn area_reject_restore_and_approve_clears_rejection() {
+    let pw_hash = crate::auth::hash_password_with_iterations("area-reject-secret", 1_000);
+    let auth = AuthConfig {
+        mode: AuthMode::Password,
+        admin_user: "admin".to_string(),
+        admin_password_hash: Some(pw_hash),
+        session_secret: "area-reject-test-session-secret-0123456789".to_string(),
+        session_ttl_sec: 3600,
+        ..AuthConfig::default()
+    };
+    let (handle, dir) = start_test_server_with_auth(true, auth);
+    let base = format!("http://{}", handle.addr());
+
+    let (s_login, set_cookie, login) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/auth/login"),
+        Some(json!({"username": "admin", "password": "area-reject-secret"})),
+        &[],
+    );
+    assert_eq!(s_login, 200, "{login:?}");
+    let cookie = set_cookie
+        .expect("login must set a session cookie")
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let human_headers = [("Cookie", cookie.as_str())];
+
+    // Enroll a machine device token to confirm non-owner callers are denied.
+    let (s, _, enroll_code) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/devices/enroll-token"),
+        Some(json!({"os": "macos", "display_name": "area-reject-machine"})),
+        &human_headers,
+    );
+    assert_eq!(s, 201, "{enroll_code:?}");
+    let code = enroll_code["code"].as_str().unwrap().to_string();
+    let (s, _, enrolled) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/devices/enroll"),
+        Some(json!({"code": code, "host_id": "area-reject-machine"})),
+        &[],
+    );
+    assert_eq!(s, 201, "{enrolled:?}");
+    let device_hdr = format!("Bearer {}", enrolled["token"].as_str().unwrap());
+    let device_headers = [("Authorization", device_hdr.as_str())];
+
+    // Create a project and unapproved area as the owner.
+    let (s, _, proj) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/projects"),
+        Some(json!({
+            "project_id": "reject-proj",
+            "name": "Reject Proj",
+            "repo": "acme/reject-proj"
+        })),
+        &human_headers,
+    );
+    assert_eq!(s, 201, "{proj:?}");
+
+    let area_id = "proposed-ui";
+    let (s, _, created) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/areas"),
+        Some(json!({
+            "project_id": "reject-proj",
+            "area_id": area_id,
+            "name": "Proposed UI",
+            "scope_globs": ["web/**"],
+            "branch": "area/proposed-ui"
+        })),
+        &human_headers,
+    );
+    assert_eq!(s, 201, "{created:?}");
+
+    // Anonymous and machine callers are denied on both reject and restore (matching approve).
+    for endpoint in ["reject", "restore"] {
+        let (s_anon, _, _) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/areas/{area_id}/{endpoint}"),
+            Some(json!({})),
+            &[],
+        );
+        assert_eq!(s_anon, 401, "anonymous {endpoint} must be 401");
+
+        let (s_machine, _, _) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/areas/{area_id}/{endpoint}"),
+            Some(json!({})),
+            &device_headers,
+        );
+        assert_eq!(s_machine, 401, "machine {endpoint} must be 401");
+    }
+
+    // Missing area maps to 404.
+    let (s_nf_rej, _, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/areas/missing-area/reject"),
+        Some(json!({"reason": "nope"})),
+        &human_headers,
+    );
+    assert_eq!(s_nf_rej, 404);
+    let (s_nf_res, _, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/areas/missing-area/restore"),
+        Some(json!({})),
+        &human_headers,
+    );
+    assert_eq!(s_nf_res, 404);
+
+    let sse_rx = handle.bus().subscribe();
+    let recv_reason = |expected: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if let Ok(frame) = sse_rx.recv_timeout(Duration::from_millis(200)) {
+                if frame.contains(expected) {
+                    assert!(
+                        frame.contains("event: update"),
+                        "expected SSE update event: {frame}"
+                    );
+                    return;
+                }
+            }
+        }
+        panic!("timed out waiting for SSE event with reason {expected}");
+    };
+
+    // Reject with reason (rejected_by defaults to authenticated owner user "admin").
+    let (s, _, rejected) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/areas/{area_id}/reject"),
+        Some(json!({"reason": "범위가 너무 넓음"})),
+        &human_headers,
+    );
+    assert_eq!(s, 200, "{rejected:?}");
+    assert_eq!(rejected["rejected_by"], "admin");
+    assert!(rejected["rejected_at"].is_number(), "{rejected:?}");
+    assert_eq!(rejected["rejected_reason"], "범위가 너무 넓음");
+    recv_reason("area_rejected");
+
+    // Restore clears rejection metadata back to null.
+    let (s, _, restored) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/areas/{area_id}/restore"),
+        Some(json!({})),
+        &human_headers,
+    );
+    assert_eq!(s, 200, "{restored:?}");
+    assert!(restored["rejected_by"].is_null(), "{restored:?}");
+    assert!(restored["rejected_at"].is_null(), "{restored:?}");
+    assert!(restored["rejected_reason"].is_null(), "{restored:?}");
+    recv_reason("area_restored");
+
+    // Reject again without reason, then approve -> clears rejection metadata.
+    let (s, _, rejected2) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/areas/{area_id}/reject"),
+        Some(json!({"rejected_by": "owner"})),
+        &human_headers,
+    );
+    assert_eq!(s, 200, "{rejected2:?}");
+    assert_eq!(rejected2["rejected_by"], "owner");
+    assert!(rejected2["rejected_reason"].is_null(), "{rejected2:?}");
+
+    let (s, _, approved) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/areas/{area_id}/approve"),
+        Some(json!({"approved_by": "admin"})),
+        &human_headers,
+    );
+    assert_eq!(s, 200, "{approved:?}");
+    assert_eq!(approved["approved_by"], "admin");
+    assert!(approved["rejected_by"].is_null(), "{approved:?}");
+    assert!(approved["rejected_at"].is_null(), "{approved:?}");
+    assert!(approved["rejected_reason"].is_null(), "{approved:?}");
+
+    // Rejecting an already-approved area returns 409 Conflict.
+    let (s_conflict, _, conflict_body) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/areas/{area_id}/reject"),
+        Some(json!({"reason": "too late"})),
+        &human_headers,
+    );
+    assert_eq!(s_conflict, 409, "{conflict_body:?}");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
