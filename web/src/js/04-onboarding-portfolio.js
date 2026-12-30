@@ -1362,6 +1362,246 @@
     }));
   }
 
+  const HOME_LAST_SEEN_KEY = 'pt.home.lastSeenAt';
+  const HOME_CATCHUP_THRESHOLD_MS = 4 * 60 * 60 * 1000;
+
+  function hmParseAnyTsMs(val) {
+    if (val === null || val === undefined || val === '') return null;
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      if (val <= 0) return null;
+      return val < 1e12 ? val * 1000 : val;
+    }
+    if (typeof val === 'string') {
+      const s = val.trim();
+      if (!s) return null;
+      if (/^\d+$/.test(s)) {
+        const n = Number(s);
+        if (!Number.isFinite(n) || n <= 0) return null;
+        return n < 1e12 ? n * 1000 : n;
+      }
+      const parsed = Date.parse(s);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    }
+    return null;
+  }
+
+  function hmCleanParticipantName(raw, fallback = '에이전트') {
+    const s = String(raw || '').trim();
+    if (!s || /^(?:mcp-|dev-|per-|tsk-|prj-|ms-|ar-|thr-)/i.test(s)) return fallback;
+    return s;
+  }
+
+  function computeHomeCatchup(homeModel, nowMs) {
+    let rawLastSeen = '';
+    try { rawLastSeen = localStorage.getItem(HOME_LAST_SEEN_KEY) || ''; } catch { return null; }
+    const lastSeenAt = hmParseAnyTsMs(rawLastSeen);
+    if (!lastSeenAt) {
+      try { localStorage.setItem(HOME_LAST_SEEN_KEY, String(nowMs)); } catch {}
+      return null;
+    }
+    if (nowMs - lastSeenAt <= HOME_CATCHUP_THRESHOLD_MS) return null;
+
+    const scopePid = String(state.projectId || '').trim();
+    const scopedTasks = (state.tasks || []).filter(t => t && (!scopePid || !t.project_id || t.project_id === scopePid));
+    const doneIds = [];
+    const blockedIds = [];
+
+    scopedTasks.forEach(t => {
+      const tid = String(t.task_id || '').trim();
+      if (!tid) return;
+      const st = String(t.status || '').trim().toLowerCase();
+      if (st === 'done' || st === 'human_closed') {
+        const ts = hmParseAnyTsMs(t.closed_at ?? t.done_at ?? t.completed_at ?? t.updated_at);
+        if (ts !== null && ts > lastSeenAt) doneIds.push(tid);
+      } else if (st === 'blocked' || st === 'failed') {
+        const ts = hmParseAnyTsMs(t.blocked_at ?? t.updated_at);
+        if (ts !== null && ts > lastSeenAt) blockedIds.push(tid);
+      }
+    });
+
+    const decisionKeys = new Set();
+    ((homeModel && Array.isArray(homeModel.inboxItems)) ? homeModel.inboxItems : []).forEach(it => {
+      if (!it || it.category !== 'decision') return;
+      const ts = hmParseAnyTsMs(it.createdAt ?? it.updatedAt);
+      if (ts !== null && ts > lastSeenAt) {
+        decisionKeys.add(String(it.key || it.targetId || decisionKeys.size));
+      }
+    });
+    (state.threads || []).forEach(th => {
+      if (!th || (scopePid && th.project_id && th.project_id !== scopePid)) return;
+      const st = String(th.status || '').trim().toLowerCase();
+      const needsHuman = Boolean(th.needs_human) || st === 'needs_reply';
+      if (!needsHuman) return;
+      const ts = hmParseAnyTsMs(th.updated_at ?? th.created_at);
+      if (ts !== null && ts > lastSeenAt) {
+        decisionKeys.add(th.thread_id ? `thread:${th.thread_id}` : `th:${decisionKeys.size}`);
+      }
+    });
+
+    const doneCount = doneIds.length;
+    const blockedCount = blockedIds.length;
+    const decisionCount = decisionKeys.size;
+    if (doneCount === 0 && blockedCount === 0 && decisionCount === 0) return null;
+    return { lastSeenAt, doneIds, blockedIds, doneCount, blockedCount, decisionCount };
+  }
+
+  function computeIdleAndOverload() {
+    const scopePid = String(state.projectId || '').trim();
+    const CLOSED = new Set(['done', 'human_closed', 'cancelled']);
+    const activeByAgent = new Map();
+    (state.tasks || []).forEach(t => {
+      if (!t || (scopePid && t.project_id && t.project_id !== scopePid)) return;
+      if (typeof isHumanAssignedTask === 'function' && isHumanAssignedTask(t)) return;
+      const st = String(t.status || '').trim().toLowerCase();
+      if (CLOSED.has(st)) return;
+      const aid = String(t.assignee_id || '').trim();
+      if (!aid) return;
+      activeByAgent.set(aid, (activeByAgent.get(aid) || 0) + 1);
+    });
+
+    const participantPeerIds = new Set(
+      (Array.isArray(state.projectParticipants) ? state.projectParticipants : [])
+        .map(p => String((p && p.peer_id) || '').trim())
+        .filter(Boolean)
+    );
+    const liveDevs = (state.devices || []).filter(d => d && !isDeviceRevoked(d));
+    const idleAgents = [];
+    const idleDevices = [];
+    const loadCandidates = [];
+    const seenAgentIds = new Set();
+
+    liveDevs.forEach(d => {
+      const online = isDeviceOnline(d);
+      const hostName = hmCleanParticipantName(d.display_name, '컴퓨터');
+      const members = Array.isArray(d.members) ? d.members.filter(Boolean) : [];
+      const inProjDev = !scopePid || d.in_project === true || members.some(m => participantPeerIds.has(String(m.peer_id || '').trim()));
+
+      members.forEach(m => {
+        const peerId = String(m.peer_id || '').trim();
+        if (!peerId || seenAgentIds.has(peerId)) return;
+        seenAgentIds.add(peerId);
+        const roleLabel = typeof humanRoleLabel === 'function' ? humanRoleLabel(m.role || 'coder') : '에이전트';
+        const cleanName = hmCleanParticipantName(m.display_name, roleLabel || hostName);
+        const cnt = Math.max(activeByAgent.get(peerId) || 0, Number(m.active_tasks || 0));
+        loadCandidates.push({ peerId, name: cleanName, hostId: d.host_id || '', count: cnt, online });
+        if (online && cnt === 0) {
+          idleAgents.push({
+            kind: 'agent',
+            peerId,
+            hostId: d.host_id || '',
+            selectValue: `agent:${peerId}`,
+            name: cleanName,
+            hostName,
+            inProj: inProjDev,
+          });
+        }
+      });
+
+      if (online && members.length === 0) {
+        const devTasks = typeof getActiveDeviceTasks === 'function' ? getActiveDeviceTasks(d) : [];
+        if (devTasks.length === 0) {
+          idleDevices.push({
+            kind: 'device',
+            peerId: '',
+            hostId: d.host_id || '',
+            selectValue: '',
+            name: hostName,
+            hostName,
+            inProj: inProjDev,
+          });
+        }
+      }
+    });
+
+    activeByAgent.forEach((cnt, peerId) => {
+      if (seenAgentIds.has(peerId)) return;
+      loadCandidates.push({
+        peerId,
+        name: hmCleanParticipantName(typeof resolvePeerDisplayName === 'function' ? resolvePeerDisplayName(peerId) : peerId, '에이전트'),
+        hostId: '',
+        count: cnt,
+        online: false,
+      });
+    });
+
+    idleAgents.sort((a, b) => Number(b.inProj) - Number(a.inProj) || a.name.localeCompare(b.name, 'ko'));
+    idleDevices.sort((a, b) => Number(b.inProj) - Number(a.inProj) || a.name.localeCompare(b.name, 'ko'));
+    const idleTarget = idleAgents[0] || idleDevices[0] || null;
+
+    const overloaded = loadCandidates
+      .filter(c => c.count >= 4)
+      .sort((a, b) => b.count - a.count || Number(b.online) - Number(a.online));
+    const overloadAgent = overloaded[0] || null;
+
+    return { idleTarget, overloadAgent };
+  }
+
+  function openQuickAssignModal(unassignedList, idleTarget) {
+    const items = (Array.isArray(unassignedList) ? unassignedList : []).filter(t => t && t.taskId);
+    if (!items.length) {
+      toast('맡길 수 있는 할일이 없어요.', 'info');
+      return;
+    }
+    const first = items[0];
+    const matchedTask = (state.tasks || []).find(t => t && t.task_id === first.taskId);
+    const pid = String((matchedTask && matchedTask.project_id) || state.projectId || '');
+    const preselect = idleTarget && idleTarget.selectValue ? idleTarget.selectValue : '';
+    const taskOptionsHtml = items.map(t => `<option value="${esc(t.taskId)}">${esc(truncText(t.title || '할일', 60))}</option>`).join('');
+    const assigneeOptionsHtml = buildAssigneeSelectOptionsHtml(pid, preselect, { unassignedLabel: '담당 선택...' });
+
+    openModal('손이 빈 쪽에 할일 맡기기', `
+      <div class="pt-assign-run-box">
+        <div class="f-group">
+          <label for="hmQaTask">맡길 할일</label>
+          <select id="hmQaTask" required>${taskOptionsHtml}</select>
+        </div>
+        <div class="f-group" style="margin-top:8px">
+          <label for="hmQaAssignee">맡을 쪽</label>
+          <select id="hmQaAssignee" required>${assigneeOptionsHtml}</select>
+        </div>
+        <div id="hmQaErr" class="pt-inline-err" role="alert" hidden></div>
+      </div>
+    `, async () => {
+      const taskSel = document.getElementById('hmQaTask');
+      const assignSel = document.getElementById('hmQaAssignee');
+      const errEl = document.getElementById('hmQaErr');
+      const tid = String((taskSel && taskSel.value) || '').trim();
+      const rawAssignee = String((assignSel && assignSel.value) || '').trim();
+      const parsed = parseAssigneeSelection(rawAssignee);
+      if (!tid || !parsed.kind) {
+        if (errEl) {
+          errEl.textContent = !tid ? '맡길 할일을 골라 주세요.' : '맡을 쪽을 골라 주세요.';
+          errEl.hidden = false;
+        }
+        (!tid ? taskSel : assignSel)?.focus();
+        return false;
+      }
+      if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
+      const payload = { ...buildAssigneePatchPayload(rawAssignee), dispatch_broker: true, actor: 'human' };
+      try {
+        await api(`/api/tasks/${encodeURIComponent(tid)}/assign`, {
+          method: 'POST',
+          headers: idempotencyHeaders(currentModalIdempotencyKey()),
+          body: JSON.stringify(payload),
+        });
+        const targetLabel = parsed.kind === 'human'
+          ? hmCleanParticipantName(lookupPersonDisplayName(parsed.assignee_person_id), '팀원')
+          : hmCleanParticipantName(resolvePeerDisplayName(parsed.assignee_id), (idleTarget && idleTarget.name) || '에이전트');
+        toast(`${targetLabel} 쪽에 할일을 맡겼어요.`, 'ok');
+        closeModal();
+        await refreshAll();
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = (err && err.message) ? err.message : '맡기기에 실패했어요.';
+          errEl.hidden = false;
+        }
+        return false;
+      }
+    });
+    const okBtn = document.getElementById('btnSubmitModal');
+    if (okBtn) okBtn.textContent = '맡기기';
+  }
+
   function renderPortfolioView(el) {
     if (state.overview && !state.initialDataLoaded) {
       markInitialDataLoaded();
@@ -1458,7 +1698,30 @@
     });
 
     const msAll = state.overview?.milestones || [];
-    const homeModel = buildCurrentHomeModel(Date.now());
+    const hmNowMs = Date.now();
+    const homeModel = buildCurrentHomeModel(hmNowMs);
+    const hmCatchup = computeHomeCatchup(homeModel, hmNowMs);
+    const hmCatchupHtml = hmCatchup ? (() => {
+      const doneFilter = { status: 'done', ...(hmCatchup.doneIds.length ? { ids: hmCatchup.doneIds.join(',') } : {}), ...(state.projectId ? { project: state.projectId } : {}) };
+      const blkFilter = { status: 'blocked', ...(hmCatchup.blockedIds.length ? { ids: hmCatchup.blockedIds.join(',') } : {}), ...(state.projectId ? { project: state.projectId } : {}) };
+      const decFilter = { view: 'inbox', ...(state.projectId ? { project: state.projectId } : {}) };
+      const seg = (label, cnt, kind, filterObj) => cnt > 0
+        ? `<button type="button" class="btn xs ghost tabular-nums" data-list="${esc(kind)}" data-filter="${esc(encodeRefFilter(filterObj))}">${esc(label)} ${cnt}</button>`
+        : `<span class="muted tabular-nums" data-noref="zero" style="font-size:12px;padding:0 4px">${esc(label)} 0</span>`;
+      return `<div class="ob-strip" id="hmCatchupStrip" role="region" aria-label="지난 확인 뒤로 바뀐 일" style="gap:8px">
+        <div class="ob-strip-left" style="gap:6px;flex-wrap:wrap">
+          <span class="badge cyan" data-noref="status-label">지난 확인 뒤로</span>
+          ${seg('끝남', hmCatchup.doneCount, 'task', doneFilter)}
+          <span class="hm-sep" aria-hidden="true">·</span>
+          ${seg('새로 막힘', hmCatchup.blockedCount, 'task', blkFilter)}
+          <span class="hm-sep" aria-hidden="true">·</span>
+          ${seg('정할 일', hmCatchup.decisionCount, 'decision', decFilter)}
+        </div>
+        <div class="ob-strip-actions">
+          <button type="button" class="btn xs ghost" id="btnDismissHmCatchup" aria-label="지난 확인 요약 닫기" title="확인함">×</button>
+        </div>
+      </div>`;
+    })() : '';
     const ringR = 22, ringC = +(2 * Math.PI * ringR).toFixed(2);
 
     const hmStatus = homeModel.status;
@@ -1825,6 +2088,23 @@
           ${hmUnassignedCnt > 0 ? `<button type="button" class="btn xs ghost" data-list="task" data-filter="${esc(encodeRefFilter(hmUnassignedFilter))}">할일 배정 →</button>` : ''}
         </div>`
       : '';
+    const { idleTarget: hmIdleTarget, overloadAgent: hmOverloadAgent } = computeIdleAndOverload();
+    const hmIdlePairHtml = (hmUnassignedCnt > 0 && hmIdleTarget)
+      ? `<div class="hm-unassigned-strip" id="hmIdlePairStrip" role="region" aria-label="손이 빈 쪽과 할일 짝짓기" style="border-top:1px solid var(--border);margin-top:6px;padding-top:8px">
+          <div class="hm-unassigned-left">
+            <span class="hm-unassigned-lbl tabular-nums">지금 맡길 수 있는 할일 ${hmUnassignedCnt}개 · 손이 빈 쪽 ${hmIdleTarget.peerId ? refHtml({ kind: 'person', id: hmIdleTarget.peerId, label: hmIdleTarget.name, cls: 'pt-ref-link' }) : (hmIdleTarget.hostId ? refHtml({ kind: 'device', id: hmIdleTarget.hostId, label: hmIdleTarget.name, cls: 'pt-ref-link' }) : esc(hmIdleTarget.name))}</span>
+          </div>
+          <button type="button" class="btn xs primary" id="btnHmPairAssign">맡기기</button>
+        </div>`
+      : '';
+    const hmOverloadHtml = hmOverloadAgent
+      ? `<div class="hm-unassigned-strip" id="hmOverloadNote" role="note" aria-label="과부하 알림" style="border-top:1px solid var(--border);margin-top:6px;padding-top:8px">
+          <div class="hm-unassigned-left">
+            <span class="hm-kind-pill sm tone-warn" data-noref="status-label">주의</span>
+            <span class="hm-unassigned-lbl tabular-nums">${refHtml({ kind: 'person', id: hmOverloadAgent.peerId, label: hmOverloadAgent.name, cls: 'pt-ref-link' })} 쪽이 지금 할일 ${hmOverloadAgent.count}개를 맡고 있어요</span>
+          </div>
+        </div>`
+      : '';
     const hmPeopleHtml = `
       <section class="hm-card hm-people" aria-label="누가 무엇을">
         <div class="hm-card-head">
@@ -1839,6 +2119,8 @@
         ${hmOverlapHtml}
         ${hmPeopleBodyHtml}
         ${hmUnassignedHtml}
+        ${hmIdlePairHtml}
+        ${hmOverloadHtml}
       </section>`;
 
     const hmPr3GridHtml = `
@@ -2073,6 +2355,8 @@
 
       ${obStripHtml}
 
+      ${hmCatchupHtml}
+
       ${hmStatusHtml}
 
       ${hmKpiHtml}
@@ -2158,6 +2442,13 @@
     });
     el.querySelector('#btnHmRetryFlow')?.addEventListener('click', async () => {
       await refreshAll();
+    });
+    el.querySelector('#btnDismissHmCatchup')?.addEventListener('click', () => {
+      try { localStorage.setItem(HOME_LAST_SEEN_KEY, String(Date.now())); } catch {}
+      renderPortfolioView(el);
+    });
+    el.querySelector('#btnHmPairAssign')?.addEventListener('click', () => {
+      openQuickAssignModal(hmUnassignedList, hmIdleTarget);
     });
     el.querySelectorAll('[data-hm-jump-task]').forEach(b => b.addEventListener('click', async e => {
       e.preventDefault();
