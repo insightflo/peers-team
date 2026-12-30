@@ -287,15 +287,61 @@
     state._lastJoinUrl = { label: String(label || '팀원'), url: String(url || ''), expiresAt: Number(expiresAt || 0) };
   }
 
-  function personInviteBadgeHtml(invite) {
-    const map = {
-      pending: { cls: 'warn', lbl: '대기' },
-      used: { cls: 'ok', lbl: '사용됨' },
-      expired: { cls: '', lbl: '만료' },
-      revoked: { cls: 'danger', lbl: '취소됨' }
-    };
-    const m = map[String(invite && invite.status || '')] || null;
-    return m ? `<span class="badge ${m.cls}" title="초대 링크 상태">${m.lbl}</span>` : '<span class="badge">링크 없음</span>';
+  function personElapsedText(ms) {
+    if (typeof formatElapsedKo === 'function') return formatElapsedKo(ms, 'ms');
+    const mins = Math.floor(Math.max(0, Number(ms) || 0) / 60000);
+    if (mins < 1) return '방금';
+    if (mins < 60) return `${mins}분`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs}시간`;
+    return `${Math.floor(hrs / 24)}일`;
+  }
+
+  function personUnifiedStatusBadgeHtml(p, nowTs = Date.now()) {
+    if (String(p && p.status || '') === 'removed') {
+      return '<span class="badge danger" data-noref="status">내보냄</span>';
+    }
+    const inv = p && p.invite && typeof p.invite === 'object' ? p.invite : null;
+    const invStatus = String(inv && inv.status || '');
+    const devs = Array.isArray(p && p.devices) ? p.devices.filter(d => !isDeviceRevoked(d)) : [];
+
+    if (invStatus === 'pending') {
+      const expMs = Number(inv && inv.expires_at || 0);
+      if (Number.isFinite(expMs) && expMs > nowTs) {
+        const rem = personElapsedText(expMs - nowTs);
+        const remLabel = rem === '방금' ? '곧 만료' : `${rem} 남음`;
+        return `<span class="badge warn tabular-nums" data-noref="status">아직 안 들어옴 · ${esc(remLabel)}</span>`;
+      }
+      return '<span class="badge warn" data-noref="status">아직 안 들어옴</span>';
+    }
+    if (invStatus === 'expired') {
+      return '<span class="badge" data-noref="status">초대 만료됨</span>';
+    }
+    if (invStatus === 'revoked') {
+      return '<span class="badge danger" data-noref="status">초대 취소됨</span>';
+    }
+    if (invStatus === 'used' || devs.length > 0) {
+      let latestTs = 0;
+      const usedAt = Number(inv && inv.used_at || 0);
+      if (Number.isFinite(usedAt) && usedAt > latestTs) latestTs = usedAt;
+      devs.forEach(d => {
+        const seen = Number(d && d.last_seen_at || 0);
+        if (Number.isFinite(seen) && seen > latestTs) latestTs = seen;
+      });
+      if (latestTs > 0 && latestTs <= nowTs + 60000) {
+        const el = personElapsedText(Math.max(0, nowTs - latestTs));
+        const ageLabel = el === '방금' ? '방금' : `${el} 전`;
+        return `<span class="badge ok tabular-nums" data-noref="status">들어옴 · ${esc(ageLabel)}</span>`;
+      }
+      return '<span class="badge ok" data-noref="status">들어옴</span>';
+    }
+    return '<span class="badge warn" data-noref="status">아직 안 들어옴</span>';
+  }
+
+  function buildPersonInviteMessage(label, url, expiresAt) {
+    const name = String(label || '팀원').trim();
+    const expTxt = expiresAt ? ` (${fmtCompactDate(expiresAt)}까지)` : '';
+    return `안녕하세요 ${name}님, peers-team 작업 공간에 초대합니다.\n아래 1회용 링크로 들어오시면 배정된 할일을 바로 확인하실 수 있어요.${expTxt}\n\n${url}`;
   }
 
   function personDeviceSummaryHtml(p) {
@@ -312,7 +358,8 @@
   function renderInvitedPeopleHtml(mobDevPane) {
     const people = invitedPeopleList();
     const scoped = Boolean(state.projectId);
-    const hiddenOnMobile = !scoped && mobDevPane !== 'roster';
+    const hiddenOnMobile = !scoped && mobDevPane === 'topo';
+    const nowTs = Date.now();
     const signOn = Boolean(state.peopleSignInEnabled);
     const join = state._lastJoinUrl && state._lastJoinUrl.url ? state._lastJoinUrl : null;
     const projects = state.projects || [];
@@ -334,9 +381,9 @@
         <b>${icoSvg('check', 12)} ${esc(join.label)} 초대 링크가 만들어졌습니다 (1회용)</b>
         <div class="uxi-join-row">
           <input type="text" class="mono" readonly value="${esc(join.url)}" aria-label="1회용 초대 링크" onclick="this.select()">
-          <button type="button" class="btn sm" data-people-copy-join style="min-height:44px">${icoSvg('clipboard', 12)} 복사</button>
+          <button type="button" class="btn sm primary" data-people-copy-join style="min-height:44px">${icoSvg('clipboard', 12)} 초대 메시지 복사</button>
         </div>
-        <span class="muted">만료: ${fmtCompactDate(join.expiresAt)}</span>
+        <span class="muted">인사말과 링크가 함께 복사됩니다 · 만료: ${fmtCompactDate(join.expiresAt)}</span>
       </div>` : '';
     const inviteProjChecks = projects.length ? projects.map(pr => `
       <label class="uxi-people-proj">
@@ -364,8 +411,7 @@
               <span class="muted">사람 · 초대 ${fmtTimeAgo(p.created_at)}</span>
             </div>
             <div class="uxi-member-statuses">
-              <span class="badge ${active ? 'ok' : 'danger'}">${active ? '참여 중' : '내보냄'}</span>
-              ${personInviteBadgeHtml(p.invite)}
+              ${personUnifiedStatusBadgeHtml(p, nowTs)}
             </div>
           </div>
           <div class="uxi-person-dev-row">${personDeviceSummaryHtml(p)}</div>
@@ -386,14 +432,14 @@
         </article>`;
     }).join('');
     return `
-      <section class="uxi-proj-roster uxi-roster-sec uxi-people-sec" data-mob-hidden="${hiddenOnMobile ? '1' : '0'}" aria-label="사람 팀원 관리">
+      <section class="uxi-proj-roster uxi-roster-sec uxi-people-sec" id="peopleSection" data-mob-hidden="${hiddenOnMobile ? '1' : '0'}" aria-label="초대한 사람 관리">
         <div class="uxi-roster-head">
           <div class="uxi-roster-titlebox">
-            <h2 class="sec-title">사람 <span class="badge cyan tabular-nums">${people.length}명</span></h2>
+            <h2 class="sec-title">초대한 사람 <span class="badge cyan tabular-nums">${people.length}명</span></h2>
           </div>
         </div>
         ${joinHtml}
-        <details class="mob-edit-disclosure"${(!signOn || state.peopleIsLoopbackUrl || !people.length) ? ' open' : ''} style="margin-bottom:8px">
+        <details class="mob-edit-disclosure" id="peopleInviteDisclosure"${(!signOn || state.peopleIsLoopbackUrl || !people.length) ? ' open' : ''} style="margin-bottom:8px">
           <summary class="mob-edit-summary">${icoSvg('link', 12)} 사람 초대하기 <span class="mob-edit-chev" aria-hidden="true">▾</span></summary>
           <div class="mob-edit-body">
             ${warnHtml}
@@ -411,6 +457,7 @@
         ${people.length ? `<div class="uxi-member-grid">${cards}</div>` : `
           <div class="uxi-roster-emptybox">
             <b>아직 초대한 사람이 없습니다.</b>
+            <span>위 입력란에 이름을 적고 초대 링크를 만들어 보내 보세요.</span>
           </div>`}
       </section>`;
   }
@@ -441,20 +488,22 @@
     });
     el.querySelector('[data-people-open-access]')?.addEventListener('click', () => openDeviceAccessModal());
     el.querySelectorAll('[data-people-copy-join]').forEach(btn => btn.addEventListener('click', async () => {
-      const url = String(state._lastJoinUrl && state._lastJoinUrl.url || '');
+      const join = state._lastJoinUrl;
+      const url = String(join && join.url || '');
       if (!url) return;
+      const message = buildPersonInviteMessage(join.label, url, join.expiresAt);
       try {
         if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(url);
+          await navigator.clipboard.writeText(message);
         } else {
           const ta = document.createElement('textarea');
-          ta.value = url;
+          ta.value = message;
           document.body.appendChild(ta);
           ta.select();
           document.execCommand('copy');
           ta.remove();
         }
-        toast('초대 링크가 클립보드에 복사되었습니다.', 'ok');
+        toast('초대 메시지가 클립보드에 복사되었습니다.', 'ok');
       } catch { toast('복사에 실패했습니다. 링크를 직접 선택해 복사해 주세요.', 'err'); }
     }));
     el.querySelectorAll('[data-person-proj]').forEach(inp => inp.addEventListener('change', () => {
@@ -874,8 +923,9 @@
         </div>
         <div class="toolbar-right dev-toolbar-acts">
           <div class="dev-cta-row">
-            <button class="btn sm primary" id="btnAddDevice" style="min-height:44px">+ 새 컴퓨터 연결</button>
-            <button type="button" class="btn sm" id="btnOpenDeviceAccess" style="min-height:44px">${icoSvg('lock', 13)} 로그인 기기 · QR</button>
+            <button type="button" class="btn sm primary" id="btnTopInvitePerson" style="min-height:44px">사람 초대</button>
+            <button type="button" class="btn sm" id="btnAddDevice" style="min-height:44px">컴퓨터 연결</button>
+            <button type="button" class="btn sm ghost" id="btnOpenDeviceAccess" style="min-height:44px">${icoSvg('lock', 13)} 로그인 기기 · QR</button>
           </div>
           <button type="button" class="btn sm dev-proj-filter mob-hide-kbd ${state.devShowProjectOnly ? 'primary' : ''}" id="btnDevProjectOnly" ${projectScoped ? '' : 'hidden'} aria-pressed="${state.devShowProjectOnly ? 'true' : 'false'}">${state.devShowProjectOnly ? '이 프로젝트만 보는 중' : '이 프로젝트 컴퓨터만 보기'}</button>
         </div>
@@ -889,6 +939,8 @@
         ${showRosterPaneBtn ? `<button type="button" role="tab" aria-selected="${mobDevPane === 'roster' ? 'true' : 'false'}" class="${mobDevPane === 'roster' ? 'active' : ''}" data-mob-dev-pane="roster">에이전트</button>` : ''}
         <button type="button" role="tab" aria-selected="${mobDevPane === 'topo' ? 'true' : 'false'}" class="${mobDevPane === 'topo' ? 'active' : ''}" data-mob-dev-pane="topo">연결 지도</button>
       </div>
+
+      ${peopleHtml}
 
       <div class="mob-dev-summary-strip mob-scroll-strip" data-mob-hidden="${mobDevPane !== 'cards' ? '1' : '0'}" role="region" aria-label="컴퓨터 요약">
         <span class="mob-dev-sum-txt tabular-nums">켜짐 <b>${onlineDevs}/${totalLiveDevs}</b>${quietCnt > 0 ? ` · 신호 없음 <b>${quietCnt}</b>` : ''} · 하는 중 할일 <b>${totalActiveTasks}건</b></span>
@@ -955,8 +1007,6 @@
           }).join('') || '<div class="muted" style="text-align:center;padding:16px;font-size:13px">표시할 컴퓨터가 없습니다.</div>'}
         </div>
       </section>
-
-      ${peopleHtml}
 
       ${rosterHtml}
 
@@ -1089,6 +1139,23 @@
       </details>
     `;
 
+    el.querySelector('#btnTopInvitePerson')?.addEventListener('click', () => {
+      if (!projectScoped && state.mobDevPane === 'topo') {
+        state.mobDevPane = 'cards';
+        renderDevicesView(el);
+      }
+      const disc = el.querySelector('#peopleInviteDisclosure');
+      if (disc) disc.open = true;
+      const inp = el.querySelector('#peopleInviteName');
+      if (inp) {
+        if (typeof disc?.scrollIntoView === 'function') {
+          disc.scrollIntoView({ behavior: 'auto', block: 'center' });
+        }
+        try { inp.focus({ preventScroll: true }); } catch { inp.focus(); }
+      } else if (disc && typeof disc.scrollIntoView === 'function') {
+        disc.scrollIntoView({ behavior: 'auto', block: 'center' });
+      }
+    });
     el.querySelector('#btnAddDevice').addEventListener('click', openAddDeviceModal);
     const clearTeamFilter = () => {
       state.teamStatusFilter = '';
