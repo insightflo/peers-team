@@ -4,6 +4,125 @@ use super::*;
 
 pub const INVALID_AREA_BRANCH_MSG: &str = "브랜치 이름에는 영어, 숫자, -, /만 쓸 수 있어요";
 
+/// Canonical name of the auto-created catch-all default area for a project.
+pub const DEFAULT_ALL_AREA_NAME: &str = "전체";
+
+/// True when `row` represents the system default `"전체"` area (`scope_globs == ["**"]`).
+pub fn is_default_all_area_map(row: &Map<String, Value>) -> bool {
+    if map_str(row, "name") != Some(DEFAULT_ALL_AREA_NAME) {
+        return false;
+    }
+    match parse_json_str(row.get("scope_globs"), Value::Array(Vec::new())) {
+        Value::Array(arr) if arr.len() == 1 => {
+            arr[0].as_str().map(str::trim) == Some("**")
+        }
+        _ => false,
+    }
+}
+
+/// Insert the default approved `"전체"` area for `project_id` inside an existing transaction
+/// if one does not already exist.
+pub(crate) fn insert_default_all_area_if_missing(
+    conn: &Connection,
+    project_id: &str,
+    default_branch: &str,
+    ts: i64,
+) -> Result<Map<String, Value>, DbError> {
+    if let Some(existing) = query_one_map(
+        conn,
+        "SELECT * FROM areas WHERE project_id = ?1 AND name = ?2 LIMIT 1",
+        &[
+            SqlValue::Text(project_id.to_string()),
+            SqlValue::Text(DEFAULT_ALL_AREA_NAME.to_string()),
+        ],
+    )? {
+        return Ok(existing);
+    }
+
+    let candidate = format!("{project_id}-all");
+    let area_id = if query_one_map(
+        conn,
+        "SELECT 1 AS x FROM areas WHERE area_id = ?1",
+        &[SqlValue::Text(candidate.clone())],
+    )?
+    .is_some()
+    {
+        new_id("AREA-")
+    } else {
+        candidate
+    };
+    let branch = {
+        let b = default_branch.trim();
+        if b.is_empty() { "main" } else { b }
+    };
+    let base_commit_nullable = table_column_nullable(conn, "areas", "base_commit")?;
+    let base_commit: Option<String> = if base_commit_nullable {
+        None
+    } else {
+        Some(String::new())
+    };
+    let scope_json = serde_json::to_string(&vec!["**"]).unwrap_or_else(|_| "[\"**\"]".to_string());
+
+    conn.execute(
+        "INSERT INTO areas (
+            area_id, project_id, name, description, scope_globs, branch, branch_mode,
+            owner_host_id, base_commit, merge_order, branch_state,
+            head_sha, ahead_by, behind_by, open_pr_number, ci_status,
+            mergeable_state, area_violation, last_synced_at,
+            approved_by, approved_at, created_at
+        ) VALUES (
+            ?1, ?2, ?3, '', ?4, ?5, 'direct',
+            NULL, ?6, '[]', 'provisioned',
+            NULL, 0, 0, NULL, NULL,
+            NULL, 0, NULL,
+            'system', ?7, ?7
+        )",
+        rusqlite::params![
+            area_id,
+            project_id,
+            DEFAULT_ALL_AREA_NAME,
+            scope_json,
+            branch,
+            base_commit,
+            ts,
+        ],
+    )?;
+
+    query_one_map(
+        conn,
+        "SELECT * FROM areas WHERE area_id = ?1",
+        &[SqlValue::Text(area_id)],
+    )?
+    .ok_or_else(|| DbError::NotFound(format!("Failed to retrieve default area for {project_id}")))
+}
+
+/// Ensure `project_id` has an approved default `"전체"` area, creating it lazily for legacy
+/// projects that were created before default areas existed.
+pub fn ensure_default_all_area(
+    conn: &Connection,
+    project_id: &str,
+) -> Result<Map<String, Value>, DbError> {
+    if let Some(existing) = query_one_map(
+        conn,
+        "SELECT * FROM areas WHERE project_id = ?1 AND name = ?2 LIMIT 1",
+        &[
+            SqlValue::Text(project_id.to_string()),
+            SqlValue::Text(DEFAULT_ALL_AREA_NAME.to_string()),
+        ],
+    )? {
+        return Ok(existing);
+    }
+    let proj = query_one_map(
+        conn,
+        "SELECT default_branch FROM projects WHERE project_id = ?1",
+        &[SqlValue::Text(project_id.to_string())],
+    )?
+    .ok_or_else(|| DbError::Validation(format!("Unknown project_id: {project_id}")))?;
+    let default_branch = map_str(&proj, "default_branch").unwrap_or("main").to_string();
+    let ts = now_ms();
+    insert_default_all_area_if_missing(conn, project_id, &default_branch, ts)
+}
+
 fn derive_area_branch(name: &str, area_id: &str, existing_branches: &HashSet<String>) -> String {
     let direct = format!("area/{name}");
     if is_safe_git_branch_ref(&direct) && !existing_branches.contains(&direct) {
@@ -317,6 +436,9 @@ pub fn create_area(conn: &Connection, data: &Value) -> Result<Value, DbError> {
                 "Area '{name}' already exists in project '{project_id}'."
             )));
         }
+        if is_default_all_area_map(ex) {
+            continue;
+        }
         if let Value::Array(ex_globs) = parse_json_str(ex.get("scope_globs"), Value::Array(Vec::new()))
         {
             for ng in &scope_globs {
@@ -491,6 +613,9 @@ pub fn update_area(conn: &Connection, area_id: &str, data: &Value) -> Result<Val
             ],
         )?;
         for ex in &existing_areas {
+            if is_default_all_area_map(ex) {
+                continue;
+            }
             let ex_name = map_str(ex, "name").unwrap_or("");
             if let Value::Array(ex_globs) =
                 parse_json_str(ex.get("scope_globs"), Value::Array(Vec::new()))

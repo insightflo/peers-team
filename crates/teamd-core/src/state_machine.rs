@@ -332,6 +332,7 @@ pub fn assign_task(
                  status = ?3,
                  broker_msg_id = ?4,
                  lease_until = ?5,
+                 last_progress_at = ?6,
                  updated_at = ?6,
                  version = version + 1
              WHERE task_id = ?7",
@@ -552,6 +553,7 @@ fn apply_active_heartbeat(
         };
 
     let new_lease = compute_lease_until(&new_status, ts, task_kind);
+    let made_progress = fork_id_written || new_status != cur_status;
     if fork_id_written {
         c.execute(
             "UPDATE tasks
@@ -560,12 +562,26 @@ fn apply_active_heartbeat(
                  fork_id_host = ?3,
                  fork_id_at = ?4,
                  last_heartbeat = ?5,
+                 last_progress_at = ?5,
                  lease_until = ?6,
                  updated_at = ?7
              WHERE task_id = ?8",
             params![new_status, new_fork_id, fork_id_host, ts, ts, new_lease, ts, task_id],
         )?;
+    } else if made_progress {
+        c.execute(
+            "UPDATE tasks
+             SET status = ?1,
+                 fork_id = ?2,
+                 last_heartbeat = ?3,
+                 last_progress_at = ?3,
+                 lease_until = ?4,
+                 updated_at = ?5
+             WHERE task_id = ?6",
+            params![new_status, new_fork_id, ts, new_lease, ts, task_id],
+        )?;
     } else {
+        // Keep-alive heartbeat: NEVER overwrite last_progress_at.
         c.execute(
             "UPDATE tasks
              SET status = ?1,

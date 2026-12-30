@@ -1314,6 +1314,7 @@ pub fn get_overview(
         "merge_pr": inbox.iter().filter(|i| i.get("kind").and_then(|v| v.as_str()) == Some("merge_pr")).count(),
         "check_task": inbox.iter().filter(|i| i.get("kind").and_then(|v| v.as_str()) == Some("check_task")).count(),
         "stalled_assignment": inbox.iter().filter(|i| i.get("kind").and_then(|v| v.as_str()) == Some("stalled_assignment")).count(),
+        "no_progress": inbox.iter().filter(|i| i.get("kind").and_then(|v| v.as_str()) == Some("no_progress")).count(),
     });
 
     let active_devices: Vec<&Value> = devices

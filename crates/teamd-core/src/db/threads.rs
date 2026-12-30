@@ -1816,12 +1816,19 @@ pub fn add_task_comment(
             c.execute(
                 "UPDATE tasks
                     SET last_heartbeat = ?1,
+                        last_progress_at = ?1,
                         updated_at = ?1
                   WHERE task_id = ?2
                     AND status IN ('running', 'verifying')",
                 rusqlite::params![ts, task_id],
             )?;
         }
+        c.execute(
+            "UPDATE tasks
+                SET last_progress_at = ?1
+              WHERE task_id = ?2",
+            rusqlite::params![ts, task_id],
+        )?;
         Ok(())
     })?;
 
@@ -2207,7 +2214,17 @@ pub fn list_inbox_at(
                     m.display_name AS assignee_name,
                     hp.display_name AS assignee_person_name,
                     ms.title AS milestone_title,
-                    CASE WHEN {HAS_MEMBER_CHECK_EVIDENCE_SQL} THEN 1 ELSE 0 END AS has_member_evidence
+                    CASE WHEN {HAS_MEMBER_CHECK_EVIDENCE_SQL} THEN 1 ELSE 0 END AS has_member_evidence,
+                    (
+                        SELECT p.display_name
+                        FROM task_audit ta
+                        JOIN people p ON p.person_id = json_extract(ta.detail, '$.person_id')
+                        WHERE ta.task_id = t.task_id
+                          AND ta.event = 'transition'
+                          AND json_extract(ta.detail, '$.to') = 'verifying'
+                        ORDER BY ta.seq DESC
+                        LIMIT 1
+                    ) AS me_web_person_name
              FROM tasks t
              LEFT JOIN areas a ON a.area_id = t.area_id
              LEFT JOIN members m ON m.peer_id = t.assignee_id
@@ -2228,11 +2245,37 @@ pub fn list_inbox_at(
         let title = map_str(&t, "title").unwrap_or("");
         let assignee = resolve_inbox_assignee(&t);
         let has_member_evidence = map_i64(&t, "has_member_evidence").unwrap_or(0) != 0;
+        let member_name = map_str(&t, "me_web_person_name")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if assignee != "미배정" && !assignee.trim().is_empty() {
+                    Some(assignee)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or("팀원");
         let subtitle = if has_member_evidence {
             format!("영역: {area_label} · 담당: {assignee} · 주인 컴퓨터의 검증 또는 확인이 필요합니다")
         } else {
-            format!("영역: {area_label} · 담당: {assignee} · 팀원이 완료를 알렸습니다. 확인이 필요합니다")
+            format!("영역: {area_label} · 담당: {assignee} · {member_name}님이 다 했대요")
         };
+        let mut meta = json!({
+            "milestone_id": t.get("milestone_id").cloned().unwrap_or(Value::Null),
+            "milestone_title": t.get("milestone_title").cloned().unwrap_or(Value::Null),
+            "affected_areas": if area_label.is_empty() { Vec::new() } else { vec![area_label] },
+            "task_id": tid,
+            "task_title": title,
+            "pr_number": t.get("pr_number").cloned().unwrap_or(Value::Null),
+            "branch": t.get("branch").cloned().unwrap_or(Value::Null),
+        });
+        if !has_member_evidence {
+            if let Some(mobj) = meta.as_object_mut() {
+                mobj.insert("me_done".into(), Value::Bool(true));
+                mobj.insert("member_name".into(), Value::String(member_name.to_string()));
+            }
+        }
         items.push(json!({
             "id": format!("inbox-member-check-{tid}"),
             "kind": "member_check",
@@ -2243,15 +2286,7 @@ pub fn list_inbox_at(
             "area_id": aid,
             "area_name": area_label,
             "created_at": map_i64(&t, "updated_at").or_else(|| map_i64(&t, "created_at")),
-            "meta": {
-                "milestone_id": t.get("milestone_id").cloned().unwrap_or(Value::Null),
-                "milestone_title": t.get("milestone_title").cloned().unwrap_or(Value::Null),
-                "affected_areas": if area_label.is_empty() { Vec::new() } else { vec![area_label] },
-                "task_id": tid,
-                "task_title": title,
-                "pr_number": t.get("pr_number").cloned().unwrap_or(Value::Null),
-                "branch": t.get("branch").cloned().unwrap_or(Value::Null),
-            },
+            "meta": meta,
         }));
     }
 
@@ -2487,6 +2522,85 @@ pub fn list_inbox_at(
                 },
             }));
         }
+    }
+
+    // 8b. no_progress (active agent task with no progress >= NO_PROGRESS_INBOX_MS, default 120m)
+    let no_progress_threshold_ms = no_progress_inbox_ms();
+    let stuck_placeholders = STUCK_ELIGIBLE_TASK_STATUSES
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let no_progress_rows = query_maps(
+        conn,
+        &format!(
+            "SELECT t.*,
+                    a.name AS area_name,
+                    m.display_name AS assignee_name,
+                    hp.display_name AS assignee_person_name,
+                    ms.title AS milestone_title
+             FROM tasks t
+             LEFT JOIN areas a ON a.area_id = t.area_id
+             LEFT JOIN members m ON m.peer_id = t.assignee_id
+             LEFT JOIN people hp ON hp.person_id = t.assignee_person_id
+             LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+             WHERE t.status IN ({stuck_placeholders})
+               AND COALESCE(t.assignee_kind, 'agent') != 'human'
+               AND (t.assignee_person_id IS NULL OR TRIM(t.assignee_person_id) = '')
+               AND (t.proposed_by_person_id IS NULL OR t.approved_at IS NOT NULL)
+               {proj_filter_t}"
+        ),
+        &params,
+    )?;
+    for t in no_progress_rows {
+        let tid = map_str(&t, "task_id").unwrap_or("");
+        if tid.is_empty() || blocked_task_ids.contains(tid) {
+            continue;
+        }
+        let ref_ts = map_i64(&t, "last_progress_at")
+            .or_else(|| map_i64(&t, "created_at"))
+            .unwrap_or(0);
+        if ref_ts <= 0 {
+            continue;
+        }
+        let elapsed_ms = now.saturating_sub(ref_ts).max(0);
+        if elapsed_ms < no_progress_threshold_ms {
+            continue;
+        }
+        let no_progress_minutes = elapsed_ms / 60_000;
+        let aid = map_str(&t, "area_id").unwrap_or("");
+        let area_label = map_str(&t, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
+        let title = map_str(&t, "title").unwrap_or("");
+        let assignee = resolve_inbox_assignee(&t);
+        let affected = if area_label.is_empty() {
+            Vec::new()
+        } else {
+            vec![area_label]
+        };
+        items.push(json!({
+            "id": format!("inbox-no-progress-{tid}"),
+            "kind": "no_progress",
+            "severity": "warn",
+            "title": format!("{no_progress_minutes}분째 소식 없음: {title}"),
+            "subtitle": format!("영역: {area_label} · 담당: {assignee} · {no_progress_minutes}분째 소식 없음"),
+            "ref_id": tid,
+            "area_id": aid,
+            "area_name": area_label,
+            "created_at": ref_ts,
+            "task_id": tid,
+            "meta": {
+                "milestone_id": t.get("milestone_id").cloned().unwrap_or(Value::Null),
+                "milestone_title": t.get("milestone_title").cloned().unwrap_or(Value::Null),
+                "affected_areas": affected,
+                "task_id": tid,
+                "task_title": title,
+                "no_progress_minutes": no_progress_minutes,
+                "last_progress_at": ref_ts,
+                "actions": ["ask", "reassign"],
+                "pr_number": t.get("pr_number").cloned().unwrap_or(Value::Null),
+                "branch": t.get("branch").cloned().unwrap_or(Value::Null),
+            },
+        }));
     }
 
     // 9. link_unconfirmed (pending evidence link confirmation while task is verifying)

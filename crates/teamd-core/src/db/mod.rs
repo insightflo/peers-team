@@ -24,6 +24,7 @@ mod devices;
 mod flow;
 mod auth_mcp;
 mod people;
+mod idempotency;
 
 pub use schema::*;
 pub use projects::*;
@@ -35,6 +36,7 @@ pub use devices::*;
 pub use flow::*;
 pub use auth_mcp::*;
 pub use people::*;
+pub use idempotency::*;
 
 #[cfg(test)]
 mod onboarding_tests;
@@ -117,6 +119,32 @@ pub const VALID_TASK_COMMENT_KINDS: &[&str] = &["worklog", "comment", "blocker",
 
 /// Fresh activity window used to distinguish live work from stale running tasks.
 pub const LIVE_WORK_WINDOW_MS: i64 = 10 * 60 * 1000;
+
+/// Default minutes without progress before surfacing a `no_progress` warning label.
+pub const NO_PROGRESS_WARN_MIN_DEFAULT: i64 = 30;
+
+/// Default minutes without progress before surfacing a `no_progress` inbox item.
+pub const NO_PROGRESS_INBOX_MIN_DEFAULT: i64 = 120;
+
+fn parse_env_positive_minutes(name: &str, default_min: i64) -> i64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|&m| m > 0)
+        .unwrap_or(default_min)
+}
+
+/// Configured `no_progress` warning threshold in milliseconds (`TEAMD_NO_PROGRESS_WARN_MIN`).
+pub fn no_progress_warn_ms() -> i64 {
+    parse_env_positive_minutes("TEAMD_NO_PROGRESS_WARN_MIN", NO_PROGRESS_WARN_MIN_DEFAULT)
+        .saturating_mul(60_000)
+}
+
+/// Configured `no_progress` inbox threshold in milliseconds (`TEAMD_NO_PROGRESS_INBOX_MIN`).
+pub fn no_progress_inbox_ms() -> i64 {
+    parse_env_positive_minutes("TEAMD_NO_PROGRESS_INBOX_MIN", NO_PROGRESS_INBOX_MIN_DEFAULT)
+        .saturating_mul(60_000)
+}
 
 /// Maximum tolerated forward clock skew for client-supplied liveness timestamps.
 pub const MAX_CLOCK_SKEW_MS: i64 = 2 * 60 * 1000;

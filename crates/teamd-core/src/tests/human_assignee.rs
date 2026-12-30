@@ -869,9 +869,11 @@ fn inbox_me_web_verifying_surfaces_immediately_without_duplicate_check_task() {
         "expected assignee name in subtitle, got: {sub}"
     );
     assert!(
-        sub.contains("팀원이 완료를 알렸습니다. 확인이 필요합니다"),
+        sub.contains("서연님이 다 했대요"),
         "expected me_web subtitle message, got: {sub}"
     );
+    assert_eq!(mc_item["meta"]["me_done"], true);
+    assert_eq!(mc_item["meta"]["member_name"], "서연");
     assert!(
         !inbox_now
             .iter()

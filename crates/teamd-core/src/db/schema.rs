@@ -161,6 +161,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   merge_sha      TEXT,
   lease_until    INTEGER,
   last_heartbeat INTEGER,
+  last_progress_at INTEGER,
   reworks        INTEGER NOT NULL DEFAULT 0,
   close_reason   TEXT,
   created_by     TEXT NOT NULL,
@@ -389,6 +390,16 @@ CREATE TABLE IF NOT EXISTS mcp_acl_rules (
 
 CREATE INDEX IF NOT EXISTS idx_mcp_connections_name ON mcp_connections(name);
 CREATE INDEX IF NOT EXISTS idx_mcp_acl_rules_conn ON mcp_acl_rules(conn_id);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  scope         TEXT NOT NULL,
+  key           TEXT NOT NULL,
+  request_hash  TEXT NOT NULL,
+  status_code   INTEGER NOT NULL,
+  response_json TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  PRIMARY KEY (scope, key)
+);
 "#;
 
 /// Open a SQLite connection configured for WAL mode, foreign keys, and busy timeout.
@@ -589,6 +600,7 @@ pub fn init_db(conn: &Connection) -> Result<(), DbError> {
     ensure_column(conn, "tasks", &task_cols, "target_head_host", "TEXT")?;
     ensure_column(conn, "tasks", &task_cols, "target_head_at", "INTEGER")?;
     ensure_column(conn, "tasks", &task_cols, "target_head_stage", "TEXT")?;
+    ensure_column(conn, "tasks", &task_cols, "last_progress_at", "INTEGER")?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_tasks_assignee_person ON tasks(assignee_person_id, status);",
     )?;
