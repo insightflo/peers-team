@@ -512,6 +512,22 @@
     return '진행 신호가 끊겼어요.';
   }
 
+  function hmTaskNoProgress(t) {
+    if (!t || typeof t !== 'object') return false;
+    if (hmTaskIsHuman(t)) return false;
+    const st = String(t.status || '').trim().toLowerCase();
+    if (st === 'blocked' || st === 'done' || st === 'human_closed' || st === 'cancelled' || st === 'verified') return false;
+    return t.no_progress === true;
+  }
+
+  function hmNoProgressReason(t) {
+    const explicit = String((t && t.no_progress_reason) || '').trim();
+    if (explicit) return explicit;
+    const mins = hmFiniteNonNeg(t && t.no_progress_minutes);
+    if (mins !== null) return `${Math.floor(mins)}분째 소식 없음`;
+    return '소식 없음';
+  }
+
   function hmCleanTitle(raw, fallback) {
     const s = String(raw || '')
       .replace(/^\[(?:P\d+|area-violation|one-way|two-way|blocker|risk|decision|need[-_ ]?human)\]\s*/i, '')
@@ -1751,17 +1767,44 @@
           });
         } else if (kind === 'member_check' || kind === 'merge_pr' || kind === 'unattributed_check') {
           const isMemberCheck = kind === 'member_check';
+          const rawSub = String(it.subtitle || '');
+          const isMeDone = isMemberCheck && (
+            meta.me_done === true
+            || /다\s*했대요/.test(rawSub)
+          );
+          const memberDoneName = String(meta.member_name || '').trim();
+          const memberDoneLabel = isMeDone
+            ? (memberDoneName ? `${memberDoneName}님이 다 했대요` : (() => {
+              const m = rawSub.match(/([^\s·|]+)님이\s*다\s*했대요/);
+              return (m && m[1]) ? `${m[1]}님이 다 했대요` : '팀원이 다 했대요';
+            })())
+            : '';
           const hasPr = hmHasPositivePrNumber(it.pr_number)
             || hmHasPositivePrNumber(meta.pr_number)
             || Boolean(linkedTask && hmHasPositivePrNumber(linkedTask.pr_number));
           const isVerified = Boolean(linkedTask && String(linkedTask.status || '').trim().toLowerCase() === 'verified');
           const canOneClickClose = !isMemberCheck && !hasPr && isVerified;
           const inspectTarget = hasPr ? 'inflight' : 'task';
-          const reason = humanRowReason(
-            it.subtitle,
-            createdAt,
-            hasPr ? 'PR 병합 전 내용을 확인해 주세요.' : '결과를 확인한 뒤 마감해 주세요.'
-          );
+          const reason = isMeDone
+            ? memberDoneLabel
+            : humanRowReason(
+              it.subtitle,
+              createdAt,
+              hasPr ? 'PR 병합 전 내용을 확인해 주세요.' : '결과를 확인한 뒤 마감해 주세요.'
+            );
+          const memberActions = isMeDone
+            ? [
+              { action: 'approve_member_done', label: '확인했어요', primary: true, targetType: 'task', targetId: tid || String(it.ref_id || ''), inboxKind: kind },
+              { action: 'return_member_done', label: '돌려보내기', primary: false, targetType: 'task', targetId: tid || String(it.ref_id || ''), inboxKind: kind },
+            ]
+            : (canOneClickClose
+              ? [
+                { action: 'close', label: '마감하기', primary: true, targetType: 'task', targetId: tid || String(it.ref_id || ''), inboxKind: kind },
+                { action: 'inspect', label: '확인하기', primary: false, targetType: inspectTarget, targetId: tid || String(it.ref_id || ''), inboxKind: kind },
+              ]
+              : [
+                { action: 'inspect', label: '확인하기', primary: true, targetType: inspectTarget, targetId: tid || String(it.ref_id || ''), inboxKind: kind },
+              ]);
           pushItem({
             key: tid ? `task:${tid}` : `inbox:${it.id}`,
             category: 'verifying',
@@ -1778,14 +1821,7 @@
             targetType: inspectTarget,
             targetId: tid || String(it.ref_id || ''),
             projectId: projId || null,
-            actions: canOneClickClose
-              ? [
-                { action: 'close', label: '마감하기', primary: true, targetType: 'task', targetId: tid || String(it.ref_id || ''), inboxKind: kind },
-                { action: 'inspect', label: '확인하기', primary: false, targetType: inspectTarget, targetId: tid || String(it.ref_id || ''), inboxKind: kind },
-              ]
-              : [
-                { action: 'inspect', label: '확인하기', primary: true, targetType: inspectTarget, targetId: tid || String(it.ref_id || ''), inboxKind: kind },
-              ],
+            actions: memberActions,
           });
         } else if (kind === 'thread') {
           const thrObj = thrId ? threadById.get(thrId) : null;
@@ -1851,6 +1887,33 @@
             projectId: projId || null,
             actions: [
               { action: 'approve', label: '승인하기', primary: true, targetType, targetId, inboxKind: kind },
+            ],
+          });
+        } else if (kind === 'no_progress') {
+          const mins = hmFiniteNonNeg(meta.no_progress_minutes ?? it.no_progress_minutes ?? (linkedTask && linkedTask.no_progress_minutes));
+          const noProgText = (mins !== null)
+            ? `${Math.floor(mins)}분째 소식 없음`
+            : (linkedTask && hmTaskNoProgress(linkedTask) ? hmNoProgressReason(linkedTask) : '소식 없음');
+          const rawTitle = String(meta.task_title || (linkedTask && linkedTask.title) || it.title || '').replace(/^\d+분째\s*소식\s*없음\s*:\s*/, '').trim();
+          pushItem({
+            key: tid ? `task:${tid}` : `inbox:${it.id}`,
+            category: 'no_progress',
+            priority: 3,
+            severityRank: sevRank(it.severity || 'warn'),
+            waitingCount: 0,
+            createdAt,
+            waitAgeLabel,
+            areas,
+            kindLabel: '소식 없음',
+            tone: 'warn',
+            title: hmCleanTitle(rawTitle, tid || '소식 없는 할일'),
+            reason: noProgText,
+            targetType: 'task',
+            targetId: tid || String(it.ref_id || ''),
+            projectId: projId || null,
+            actions: [
+              { action: 'ask', label: '물어보기', primary: true, targetType: 'task', targetId: tid || String(it.ref_id || ''), inboxKind: kind },
+              { action: 'reassign', label: '다시 맡기기', primary: false, targetType: 'task', targetId: tid || String(it.ref_id || ''), inboxKind: kind },
             ],
           });
         } else if (kind === 'stalled_assignment') {

@@ -1213,6 +1213,120 @@
           delete btn.dataset.idemKey;
           toast(isConfirm ? '이 할일의 통과로 연결을 확인했어요.' : '연결 후보를 제외했어요.', 'ok');
           await refreshAll();
+        } else if (act === 'approve_member_done') {
+          if (!targetId) throw new Error('대상 할일 정보를 찾을 수 없어요.');
+          await api(`/api/tasks/${encodeURIComponent(targetId)}/member-check/approve`, {
+            method: 'POST',
+            headers: idempotencyHeaders(actIdemKey),
+            body: JSON.stringify({}),
+          });
+          delete btn.dataset.idemKey;
+          const tk = findTask(targetId);
+          toast(`${(tk && tk.title) || '할일'} 확인했어요.`, 'ok');
+          await refreshAll();
+        } else if (act === 'return_member_done') {
+          if (!targetId) throw new Error('대상 할일 정보를 찾을 수 없어요.');
+          const slotEl = itemEl ? itemEl.querySelector('.hm-inline-slot') : null;
+          if (!slotEl) throw new Error('입력 영역을 열지 못했어요.');
+          const wasOpen = !slotEl.hidden && slotEl.dataset.mode === 'return_member_done';
+          rootEl.querySelectorAll('.hm-inline-slot').forEach(closeInlineSlot);
+          if (wasOpen) {
+            flushAfterInlineClose();
+            return;
+          }
+          if (errEl && !errEl.id) {
+            errEl.id = `hm-ret-err-${Math.random().toString(36).slice(2, 9)}`;
+          }
+          const descAttr = (errEl && errEl.id) ? ` aria-describedby="${esc(errEl.id)}"` : '';
+          slotEl.dataset.mode = 'return_member_done';
+          slotEl.dataset.lastTouchedAt = String(Date.now());
+          bindInlineSlotTouch(slotEl);
+          slotEl.hidden = false;
+          slotEl.innerHTML = `
+            <div class="hm-inline-panel" role="form" aria-label="고칠 점 남기고 돌려보내기">
+              <input type="text" class="hm-inline-inp" placeholder="고칠 점을 한 줄 적어 주세요" maxlength="500" aria-label="고칠 점"${descAttr} required>
+              <div class="hm-inline-acts">
+                <button type="button" class="btn sm primary" data-hm-return-confirm="1">돌려보내기</button>
+                <button type="button" class="btn sm ghost" data-hm-inline-cancel="1">취소</button>
+              </div>
+            </div>`;
+          const inp = slotEl.querySelector('.hm-inline-inp');
+          const confirmBtn = slotEl.querySelector('[data-hm-return-confirm]');
+          const cancelBtn = slotEl.querySelector('[data-hm-inline-cancel]');
+          const returnIdemKey = makeIdempotencyKey();
+          let returnInFlight = false;
+          inp?.addEventListener('input', () => {
+            inp.removeAttribute('aria-invalid');
+            if (errEl && errEl.textContent === '고칠 점을 한 줄 적어 주세요.') setErr('');
+          });
+          const doReturn = async () => {
+            if (returnInFlight) return;
+            const note = String((inp && inp.value) || '').trim();
+            if (!note) {
+              inp?.setAttribute('aria-invalid', 'true');
+              setErr('고칠 점을 한 줄 적어 주세요.');
+              inp?.focus();
+              return;
+            }
+            setErr('');
+            inp?.removeAttribute('aria-invalid');
+            await runWithSubmitGuard(confirmBtn, async () => {
+              try {
+                await api(`/api/tasks/${encodeURIComponent(targetId)}/member-check/return`, {
+                  method: 'POST',
+                  headers: idempotencyHeaders(returnIdemKey),
+                  body: JSON.stringify({ note }),
+                });
+                const tk = findTask(targetId);
+                toast(`${(tk && tk.title) || '할일'} 돌려보냈어요.`, 'ok');
+                closeInlineSlot(slotEl);
+                const hadPending = Boolean(state.pendingSseRefresh);
+                flushAfterInlineClose();
+                if (!hadPending || state.pendingSseRefresh) {
+                  state.pendingSseRefresh = false;
+                  await refreshAll();
+                }
+              } catch (e2) {
+                setErr((e2 && e2.message) ? e2.message : '돌려보내기에 실패했어요.');
+              }
+            }, {
+              busyLabel: '보내는 중…',
+              isLocked: () => returnInFlight,
+              setLocked: v => { returnInFlight = v; },
+            });
+          };
+          confirmBtn?.addEventListener('click', doReturn);
+          cancelBtn?.addEventListener('click', () => {
+            setErr('');
+            closeInlineSlot(slotEl);
+            flushAfterInlineClose();
+          });
+          inp?.addEventListener('keydown', e2 => {
+            const ime = (typeof isImeComposing === 'function') ? isImeComposing(e2) : Boolean(e2 && (e2.isComposing || e2.keyCode === 229 || e2.which === 229));
+            if (ime) return;
+            if (e2.key === 'Enter') { e2.preventDefault(); doReturn(); }
+            else if (e2.key === 'Escape') {
+              setErr('');
+              closeInlineSlot(slotEl);
+              flushAfterInlineClose();
+            }
+          });
+          inp?.focus();
+          return;
+        } else if (act === 'ask') {
+          if (!targetId) throw new Error('대상 할일 정보를 찾을 수 없어요.');
+          await openRef({ kind: 'task', id: targetId });
+          requestAnimationFrame(() => {
+            const wlForm = document.querySelector('#taskWorklogForm');
+            const cmtBtn = wlForm?.querySelector('[data-wl-kind="comment"]');
+            if (cmtBtn) cmtBtn.click();
+            const bodyInp = wlForm?.querySelector('textarea[name="body"]');
+            if (bodyInp) {
+              bodyInp.scrollIntoView?.({ block: 'nearest' });
+              bodyInp.focus();
+            }
+          });
+          return;
         } else if (act === 'view_task') {
           if (targetId) await openRef({ kind: 'task', id: targetId });
           else await openList({ kind: 'task', filter: state.projectId ? { project: state.projectId } : {} });

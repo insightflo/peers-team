@@ -304,6 +304,7 @@
             ${isOneWay ? `<span class="badge danger" title="중요 / P0">꼭 확인</span>` : `<span class="badge">${esc(t.priority || 'P1')}</span>`}
             ${isLateCard ? `<span class="badge warn">늦음</span>` : ''}
             ${isTaskQuietOrStuck(t) ? `<span class="badge warn" title="${esc(taskStuckReasonKo(t))}">신호 없음</span>` : ''}
+            ${!isTaskQuietOrStuck(t) && t.no_progress === true ? `<span class="badge warn tabular-nums" title="${esc(taskNoProgressReasonKo(t))}">${esc(taskNoProgressReasonKo(t))}</span>` : ''}
             ${t.status === 'human_closed' ? statusBadge('human_closed') : ''}
           </div>
           ${prBadgeHtml}
@@ -1082,7 +1083,16 @@
       });
     }));
 
-    // 인라인 빠른 과제 추가 (승인된 area_id 자동 바인딩, 목표는 현재 필터가 있을 때만 지정)
+    // 인라인 빠른 과제 추가 (현재 영역 필터 우선, 없으면 "전체" 영역 또는 승인된 영역; 없으면 빈 값으로 보내 서버가 "전체" 자동 생성)
+    const resolveQuickAddAreaId = (pid) => {
+      const projAreas = (state.areas || []).filter(a => !pid || a.project_id === pid);
+      if (f.area && projAreas.some(a => a.area_id === f.area && a.approved_by)) {
+        return f.area;
+      }
+      const allArea = projAreas.find(a => a && a.approved_by && (a.area_id === `${pid}-all` || a.name === '전체'));
+      if (allArea && allArea.area_id) return allArea.area_id;
+      return projAreas.find(a => a && a.approved_by)?.area_id || '';
+    };
     el.querySelector('#kanbanQuickAddInp')?.addEventListener('keydown', ev => {
       const ime = (typeof isImeComposing === "function") ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
       if (ime && ev.key === 'Enter') ev.preventDefault();
@@ -1095,41 +1105,24 @@
       const title = (inp?.value || '').trim();
       if (!title || form?.dataset.inFlight === '1') return;
       const pid = activeProjectIdFallback();
-      const projAreas = (state.areas || []).filter(a => !pid || a.project_id === pid);
-      const areaId = (f.area && projAreas.some(a => a.area_id === f.area && a.approved_by))
-        ? f.area
-        : (projAreas.find(a => a.approved_by)?.area_id || state.areas.find(a => a.approved_by)?.area_id || '');
-      if (!areaId) {
-        const pendingArea = projAreas.find(a => !a.approved_by) || (state.areas || []).find(a => !a.approved_by);
-        if (pendingArea) {
-          toast(`승인 대기 중인 영역("${pendingArea.name || '영역'}")을 먼저 승인해 주세요.`, 'err', {
-            label: '영역 보기',
-            onClick: () => openRef({ kind: 'area', id: pendingArea.area_id })
-          });
-        } else {
-          toast('먼저 영역을 추가하고 승인해 주세요.', 'err', {
-            label: '영역 추가하기',
-            onClick: () => openAddAreaModal()
-          });
-        }
-        return;
-      }
+      const areaId = resolveQuickAddAreaId(pid);
       const targetMsId = state.milestoneId ? String(state.milestoneId).trim() : null;
       const idemKey = (typeof makeIdempotencyKey === 'function') ? (form.dataset.idemKey || makeIdempotencyKey()) : `qa-${Date.now()}`;
       form.dataset.idemKey = idemKey;
       form.dataset.inFlight = '1';
       const doSubmit = async () => {
         try {
+          const payload = {
+            project_id: pid,
+            milestone_id: targetMsId,
+            title,
+            priority: 'P1',
+          };
+          if (areaId) payload.area_id = areaId;
           const created = await api('/api/tasks', {
             method: 'POST',
             headers: (typeof idempotencyHeaders === 'function') ? idempotencyHeaders(idemKey) : { 'X-Idempotency-Key': idemKey },
-            body: JSON.stringify({
-              project_id: pid,
-              milestone_id: targetMsId,
-              area_id: areaId,
-              title,
-              priority: 'P1',
-            }),
+            body: JSON.stringify(payload),
           });
           delete form.dataset.idemKey;
           inp.value = '';
@@ -1230,41 +1223,24 @@
       const title = (inp?.value || '').trim();
       if (!title || form?.dataset.inFlight === '1') return;
       const pid = activeProjectIdFallback();
-      const projAreas = (state.areas || []).filter(a => !pid || a.project_id === pid);
-      const areaId = (f.area && projAreas.some(a => a.area_id === f.area && a.approved_by))
-        ? f.area
-        : (projAreas.find(a => a.approved_by)?.area_id || state.areas.find(a => a.approved_by)?.area_id || '');
-      if (!areaId) {
-        const pendingArea = projAreas.find(a => !a.approved_by) || (state.areas || []).find(a => !a.approved_by);
-        if (pendingArea) {
-          toast(`승인 대기 중인 영역("${pendingArea.name || '영역'}")을 먼저 승인해 주세요.`, 'err', {
-            label: '영역 보기',
-            onClick: () => openRef({ kind: 'area', id: pendingArea.area_id })
-          });
-        } else {
-          toast('먼저 영역을 추가하고 승인해 주세요.', 'err', {
-            label: '영역 추가하기',
-            onClick: () => openAddAreaModal()
-          });
-        }
-        return;
-      }
+      const areaId = resolveQuickAddAreaId(pid);
       const targetMsId = state.milestoneId ? String(state.milestoneId).trim() : null;
       const idemKey = (typeof makeIdempotencyKey === 'function') ? (form.dataset.idemKey || makeIdempotencyKey()) : `tqa-${Date.now()}`;
       form.dataset.idemKey = idemKey;
       form.dataset.inFlight = '1';
       const doSubmit = async () => {
         try {
+          const payload = {
+            project_id: pid,
+            milestone_id: targetMsId,
+            title,
+            priority: f.priority || 'P1',
+          };
+          if (areaId) payload.area_id = areaId;
           const created = await api('/api/tasks', {
             method: 'POST',
             headers: (typeof idempotencyHeaders === 'function') ? idempotencyHeaders(idemKey) : { 'X-Idempotency-Key': idemKey },
-            body: JSON.stringify({
-              project_id: pid,
-              milestone_id: targetMsId,
-              area_id: areaId,
-              title,
-              priority: f.priority || 'P1',
-            }),
+            body: JSON.stringify(payload),
           });
           delete form.dataset.idemKey;
           inp.value = '';

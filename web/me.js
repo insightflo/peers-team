@@ -228,6 +228,19 @@
     return `${hh}:${mm}`;
   }
 
+  function formatRelativeKo(value) {
+    const ms = parseTimestamp(value);
+    if (ms === null) return "";
+    const diffMin = Math.floor((Date.now() - ms) / 60000);
+    if (diffMin < 1) return "방금 전";
+    if (diffMin < 60) return `${diffMin}분 전`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}시간 전`;
+    const diffDay = Math.floor(diffHr / 24);
+    if (diffDay < 7) return `${diffDay}일 전`;
+    return formatDateTime(ms);
+  }
+
   function isTaskOverdue(task) {
     const status = String(task?.status || "").toLowerCase();
     if (CLOSED_STATUSES.has(status) || status === "verified") {
@@ -626,6 +639,9 @@
       actor_names: listTask.actor_names && typeof listTask.actor_names === "object"
         ? { ...(detail.actor_names || {}), ...listTask.actor_names }
         : detail.actor_names,
+      return_feedback: String(listTask.status || detail.status || "").toLowerCase() === "running"
+        ? (listTask.return_feedback ?? detail.return_feedback ?? null)
+        : null,
     };
   }
 
@@ -1073,6 +1089,30 @@
 
     const statusLower = String(task.status || "").toLowerCase();
     const isClosed = CLOSED_STATUSES.has(statusLower);
+
+    const rfEl = $("drawerReturnFeedback");
+    const rfNoteEl = $("drawerReturnFeedbackNote");
+    const rfMetaEl = $("drawerReturnFeedbackMeta");
+    const rf = (task.return_feedback && typeof task.return_feedback === "object") ? task.return_feedback : null;
+    const rfNote = rf ? String(rf.note || "").trim() : "";
+    if (rfEl && rfNoteEl && rfMetaEl) {
+      if (statusLower === "running" && rfNote) {
+        rfNoteEl.textContent = rfNote;
+        const metaParts = [];
+        const rfBy = String(rf.by || "").trim();
+        if (rfBy) metaParts.push(rfBy);
+        const rfAt = formatRelativeKo(rf.at);
+        if (rfAt) metaParts.push(rfAt);
+        rfMetaEl.textContent = metaParts.join(" · ");
+        rfMetaEl.hidden = metaParts.length === 0;
+        rfEl.hidden = false;
+      } else {
+        rfNoteEl.textContent = "";
+        rfMetaEl.textContent = "";
+        rfMetaEl.hidden = true;
+        rfEl.hidden = true;
+      }
+    }
 
     let notice = state.lastNoticeByTask.get(id) || "";
     if (isClosed || (notice === OWNER_CONFIRM_NOTICE && statusLower !== "verifying" && statusLower !== "verified")) {
