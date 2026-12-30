@@ -1,6 +1,6 @@
 
   // =========================================================
-  // 온보딩 홈 (Get Started: 역할 위저드 · 준비 상태 · 5단계 체크리스트 · 한 줄 초안 · 6종 템플릿)
+  // 온보딩 홈 (Get Started: 역할 위저드 · 준비 상태 · 5단계 체크리스트 · 한 줄 초안)
   // =========================================================
   const ONBOARDING_ROLES = {
     solo: {
@@ -28,136 +28,6 @@
     { id: 'feat', label: '신규 기능', text: '웹 대시보드에 주간 진척률 요약 카드와 단위 테스트를 추가해줘' },
     { id: 'sec', label: '보안 검토', text: '결제 API 웹훅 서명 검증 및 P0 보안 감사를 수행하고 승인 스레드를 열어줘' },
     { id: 'deploy', label: '배포 자동화', text: '릴리즈 파이프라인 자동 빌드 및 배포 전 헬스체크 스크립트를 점검해줘' }
-  ];
-
-  const ONBOARDING_TEMPLATES = [
-    {
-      id: 'multi-agent-parallel',
-      cat: '멀티 에이전트',
-      popular: true,
-      tone: 'indigo',
-      icon: icoSvg('bolt'),
-      title: '멀티 에이전트 병렬 개발',
-      desc: '충돌 없이 코어·웹·테스트 3개 영역을 분리하고 병렬 스프린트 마일스톤과 초기 과제를 구성합니다.',
-      meta: '영역 3 · 과제 3',
-      prompt: 'peers-team MCP로 team_overview와 next_task를 조회하고, core·web·tests 영역 경계 안에서 충돌 없이 과제를 claim_task 후 진행해줘.',
-      areas: [
-        { name: 'core', scope_globs: ['src/core/**', 'crates/**'] },
-        { name: 'web', scope_globs: ['web/**', 'frontend/**'] },
-        { name: 'tests', scope_globs: ['tests/**', 'scripts/**'] },
-      ],
-      milestone: { title: 'S1 멀티 에이전트 병렬 스프린트', goal_criteria: '영역별 독립 작업 후 통합 테스트 100% 통과' },
-      tasks: [
-        { title: '핵심 도메인 모델 및 API 인터페이스 확정', area: 'core', priority: 'P0' },
-        { title: '관제 UI 및 상태 동기화 화면 구현', area: 'web', priority: 'P1' },
-        { title: '자동 회귀 검증 및 E2E 게이트 구성', area: 'tests', priority: 'P1' },
-      ],
-    },
-    {
-      id: 'fullstack-api-web',
-      cat: '제품 개발',
-      popular: true,
-      tone: 'emerald',
-      icon: icoSvg('layers'),
-      title: '풀스택 웹 · API 팀',
-      desc: '백엔드 API와 프론트엔드 화면, 문서를 명확히 분리해 스키마 변경 시 승인 흐름을 유지합니다.',
-      meta: '영역 3 · 과제 3',
-      prompt: 'peers-team에서 api·frontend·docs 영역을 확인하고, API 계약 변경이 필요하면 open_decision으로 ADR을 먼저 연 뒤 구현해줘.',
-      areas: [
-        { name: 'api', scope_globs: ['server/**', 'api/**'] },
-        { name: 'frontend', scope_globs: ['app/**', 'web/**'] },
-        { name: 'docs', scope_globs: ['docs/**', 'README*.md'] },
-      ],
-      milestone: { title: 'v1.0 MVP 출시 준비', goal_criteria: '핵심 사용자 여정 E2E 검증 및 문서화 완료' },
-      tasks: [
-        { title: 'API 엔드포인트 계약 및 인증 미들웨어 검증', area: 'api', priority: 'P0' },
-        { title: '반응형 대시보드 및 다크모드 검수', area: 'frontend', priority: 'P1' },
-        { title: '설치·운영 가이드 및 API 레퍼런스 정리', area: 'docs', priority: 'P2' },
-      ],
-    },
-    {
-      id: 'pr-release-pipeline',
-      cat: '릴리즈 · QA',
-      popular: true,
-      tone: 'cyan',
-      icon: icoSvg('check'),
-      title: 'PR 검증 · 릴리즈 파이프라인',
-      desc: '이종 모델 독립 검증, 회귀 테스트, 릴리즈 체크리스트를 한 흐름으로 묶어 안전한 배포를 관리합니다.',
-      meta: '영역 2 · 과제 3',
-      prompt: 'peers-team의 ci·release 영역 과제를 받아 테스트 실행 결과를 submit_evidence로 첨부하고 배포 전 체크리스트를 검증해줘.',
-      areas: [
-        { name: 'ci', scope_globs: ['.github/**', 'scripts/**'] },
-        { name: 'release', scope_globs: ['deploy/**', 'CHANGELOG.md'] },
-      ],
-      milestone: { title: '무중단 릴리즈 파이프라인 v1', goal_criteria: 'CI 자동 빌드 + 스모크 테스트 통과 후 배포' },
-      tasks: [
-        { title: 'PR 영역 경계 체크 및 회귀 테스트 게이트 활성화', area: 'ci', priority: 'P1' },
-        { title: '릴리즈 바이너리 패키징 및 체크섬 검증', area: 'release', priority: 'P0' },
-        { title: '배포 후 라이브 헬스체크 및 롤백 리허설', area: 'release', priority: 'P1' },
-      ],
-    },
-    {
-      id: 'infra-security-audit',
-      cat: '인프라 · 보안',
-      popular: true,
-      tone: 'amber',
-      icon: icoSvg('shield'),
-      title: '인프라 · 보안 · E2EE 점검',
-      desc: '인증·권한·시크릿 노출·백업 복구처럼 승인 필수 경계가 필요한 운영 점검 세트를 만듭니다.',
-      meta: '영역 2 · 과제 3',
-      prompt: 'peers-team에서 security·infra 영역의 P0 보안 점검을 수행하고, 승인 필수 변경 전 반드시 open_decision으로 사람 승인을 요청해줘.',
-      areas: [
-        { name: 'infra', scope_globs: ['deploy/**', 'infra/**'] },
-        { name: 'security', scope_globs: ['security/**', 'auth/**'] },
-      ],
-      milestone: { title: '운영 보안 하드닝 점검', goal_criteria: '인증·권한·시크릿 감사 0건 및 백업 복구 확인' },
-      tasks: [
-        { title: '외부 노출 엔드포인트 인증 및 접근 제어(Access) 점검', area: 'security', priority: 'P0' },
-        { title: 'DB 자동 백업 및 복구 시나리오 리허설', area: 'infra', priority: 'P0' },
-        { title: '원격 리포터 E2EE 릴레이 연결 상태 모니터링', area: 'infra', priority: 'P1' },
-      ],
-    },
-    {
-      id: 'oss-triage',
-      cat: '제품 개발',
-      popular: true,
-      tone: 'violet',
-      icon: icoSvg('flag'),
-      title: '오픈소스 이슈 · PR 트리아지',
-      desc: '외부 기여 이슈 분류, 재현 확인, 체인지로그 및 릴리즈 노트 초안 작성 워크플로우를 세팅합니다.',
-      meta: '영역 2 · 과제 2',
-      prompt: 'peers-team에서 triage·docs 영역 과제를 확인하고, 재현 가능한 이슈 우선순위와 릴리즈 노트 초안을 정리해 submit_evidence로 보고해줘.',
-      areas: [
-        { name: 'triage', scope_globs: ['.github/**', 'TODO.md'] },
-        { name: 'docs', scope_globs: ['docs/**', 'README*.md'] },
-      ],
-      milestone: { title: '주간 이슈 · PR 트리아지', goal_criteria: '신규 이슈 라벨 분류 및 주요 버그 우선순위 확정' },
-      tasks: [
-        { title: '신규 버그 리포트 재현 확인 및 영역 배정', area: 'triage', priority: 'P1' },
-        { title: '병합된 PR 기준 릴리즈 노트 초안 정리', area: 'docs', priority: 'P2' },
-      ],
-    },
-    {
-      id: 'solo-saas-sprint',
-      cat: '멀티 에이전트',
-      popular: true,
-      tone: 'red',
-      icon: icoSvg('rocket'),
-      title: '1인 SaaS 주간 스프린트',
-      desc: '기획·구현·출시 검증을 1주 단위 마일스톤으로 압축해 여러 AI 코딩 에이전트에게 분배합니다.',
-      meta: '영역 2 · 과제 3',
-      prompt: 'peers-team에서 product·ops 영역 주간 스프린트 과제를 순서대로 claim_task하고, 완료마다 heartbeat와 증빙을 기록해줘.',
-      areas: [
-        { name: 'product', scope_globs: ['src/**', 'web/**'] },
-        { name: 'ops', scope_globs: ['deploy/**', 'scripts/**'] },
-      ],
-      milestone: { title: '주간 핵심 기능 출시', goal_criteria: '핵심 기능 1건 배포 + 실사용 피드백 수집' },
-      tasks: [
-        { title: '이번 주 핵심 사용자 기능 스펙 확정 및 분해', area: 'product', priority: 'P1' },
-        { title: '핵심 기능 구현 및 브라우저 UI 검수', area: 'product', priority: 'P1' },
-        { title: '프로덕션 배포 및 에러 로그 0건 확인', area: 'ops', priority: 'P0' },
-      ],
-    },
   ];
 
   function computeOnboardingModel() {
@@ -214,7 +84,7 @@
         title: '첫 마일스톤 · 과제 생성',
         done: totalTasks > 0,
         subDone: `마일스톤 ${totalMs}개 · 과제 ${totalTasks}건 운영 중`,
-        subTodo: '우측 초안 입력창이나 템플릿으로 첫 에이전트 과제를 만들어 보세요',
+        subTodo: '우측 초안 입력창에서 첫 할일을 한 줄로 바로 만들어 보세요',
         whyGuide: '과제를 등록하면 에이전트가 next_task로 즉시 수임하고 Lease(작업 임대)와 증빙(Evidence)으로 진행 상태를 투명하게 남깁니다.',
         cta: '새 과제 만들기',
         secLabel: '할일 보드 열기',
@@ -286,89 +156,6 @@
     renderMainView();
   }
 
-  async function applyOnboardingTemplate(tpl) {
-    let pid = activeProjectIdFallback();
-    if (!pid && (state.projects || []).length) pid = state.projects[0].project_id;
-    if (!pid) {
-      toast('먼저 1단계에서 프로젝트를 1개 이상 등록해 주세요.', 'warn');
-      openProjectModal(null);
-      return;
-    }
-    const proj = (state.projects || []).find(p => p.project_id === pid);
-    const projName = proj ? proj.name : pid;
-
-    openModal(`템플릿 적용 — ${tpl.title}`, `
-      <div style="display:flex;flex-direction:column;gap:10px">
-        <p style="margin:0;font-size:12.5px;color:var(--soft)">
-          <b>${esc(projName)}</b> 프로젝트에 아래 영역·마일스톤·초기 과제 세트를 생성합니다. 이미 같은 이름의 영역이 있으면 기존 영역을 재사용합니다.
-        </p>
-        <div class="insp-box" style="display:flex;flex-direction:column;gap:8px">
-          <div class="mono muted" style="font-size:10.5px;font-weight:700">생성 예정 영역 (${tpl.areas.length}개)</div>
-          <div class="ob-chips-wrap">
-            ${tpl.areas.map(a => `<span class="ob-chip">${esc(a.name)} · <code>${esc(a.scope_globs.join(', '))}</code></span>`).join('')}
-          </div>
-          <div class="mono muted" style="font-size:10.5px;font-weight:700;margin-top:4px">생성 예정 마일스톤</div>
-          <div><b>◆ ${esc(tpl.milestone.title)}</b> <span class="soft" style="font-size:11.5px">— ${esc(tpl.milestone.goal_criteria)}</span></div>
-          <div class="mono muted" style="font-size:10.5px;font-weight:700;margin-top:4px">생성 예정 초기 과제 (${tpl.tasks.length}건)</div>
-          <div style="display:flex;flex-direction:column;gap:4px">
-            ${tpl.tasks.map(t => `<div style="font-size:12px">• <span class="badge ${t.priority === 'P0' ? 'danger' : ''}">${esc(t.priority)}</span> <b>[${esc(t.area)}]</b> ${esc(t.title)}</div>`).join('')}
-          </div>
-        </div>
-      </div>
-    `, async () => {
-      const existingAreas = (state.areas || []).filter(a => !a.project_id || a.project_id === pid);
-      const areaIdByName = {};
-      existingAreas.forEach(a => { if (a.name) areaIdByName[String(a.name).toLowerCase()] = a.area_id; });
-
-      for (const a of tpl.areas) {
-        const key = a.name.toLowerCase();
-        if (!areaIdByName[key]) {
-          const created = await api('/api/areas', {
-            method: 'POST',
-            body: JSON.stringify({ project_id: pid, name: a.name, scope_globs: a.scope_globs }),
-          });
-          if (created && created.area_id) areaIdByName[key] = created.area_id;
-        }
-      }
-
-      const now = Date.now();
-      const createdMs = await api('/api/milestones', {
-        method: 'POST',
-        body: JSON.stringify({
-          project_id: pid,
-          title: tpl.milestone.title,
-          start_at: now,
-          due_at: now + 7 * 86400000,
-          goal_criteria: tpl.milestone.goal_criteria,
-        }),
-      });
-      const msId = createdMs?.milestone_id || null;
-
-      for (const t of tpl.tasks) {
-        const aid = areaIdByName[t.area.toLowerCase()] || Object.values(areaIdByName)[0] || '';
-        await api('/api/tasks', {
-          method: 'POST',
-          body: JSON.stringify({
-            project_id: pid,
-            area_id: aid,
-            milestone_id: msId,
-            title: t.title,
-            priority: t.priority,
-            start_at: now,
-            due_at: now + 5 * 86400000,
-          }),
-        });
-      }
-
-      closeModal();
-      toast(`"${tpl.title}" 템플릿이 적용되었습니다.`, 'ok');
-      state.onboardingOpen = false;
-      state.projectId = pid;
-      await refreshAll();
-      await switchTab('tasks');
-    });
-  }
-
   function buildReadinessPillsHtml() {
     const hs = state.healthSnap;
     const engTxt = hs ? (hs.ok ? `엔진 ${hs.engine || 'rust'}${hs.version ? ` v${hs.version}` : ''} (${hs.latencyMs}ms)` : `API 확인 필요`) : '엔진 확인 중...';
@@ -401,13 +188,8 @@
     if (state.obExpandedStep === undefined || state.obExpandedStep === null) {
       state.obExpandedStep = model.firstTodoIdx >= 0 ? model.steps[model.firstTodoIdx].id : model.steps[0].id;
     }
-    state.obTplCat = state.obTplCat || '인기';
     const draftVal = state.obDraftText || '';
     const draft = analyzeQuickDraft(draftVal);
-    const cats = ['인기', '멀티 에이전트', '제품 개발', '릴리즈 · QA', '인프라 · 보안'];
-    const filteredTpls = state.obTplCat === '인기'
-      ? ONBOARDING_TEMPLATES.filter(t => t.popular)
-      : ONBOARDING_TEMPLATES.filter(t => t.cat === state.obTplCat);
     const rawUser = String(state.auth?.user || '').trim();
     const displayUser = (rawUser && rawUser !== 'local') ? rawUser.split('@')[0] : '';
     const greetName = displayUser ? `, ${displayUser}` : '';
@@ -547,37 +329,6 @@
             </div>
           </section>
         </div>
-
-        <section class="ob-tpl-sec" aria-label="워크스페이스 시작 템플릿">
-          <div class="ob-tpl-head">
-            <h3>템플릿으로 1분 시작</h3>
-            <div class="ob-tpl-tabs" role="tablist" aria-label="템플릿 카테고리">
-              ${cats.map(c => `<button type="button" class="ob-tpl-tab ${state.obTplCat === c ? 'active' : ''}" role="tab" aria-selected="${state.obTplCat === c ? 'true' : 'false'}" aria-controls="obTplPanel" data-ob-cat="${esc(c)}">${esc(c)}</button>`).join('')}
-            </div>
-          </div>
-          <div class="ob-tpl-grid" id="obTplPanel" role="tabpanel">
-            ${filteredTpls.map(t => `
-              <article class="ob-tpl-card">
-                <div class="ob-tpl-top">
-                  <span class="ob-tpl-ico ${t.tone}" aria-hidden="true">${t.icon}</span>
-                  <div class="ob-tpl-tags">
-                    <span class="badge">${esc(t.cat)}</span>
-                  </div>
-                </div>
-                <div class="ob-tpl-title">${esc(t.title)}</div>
-                <p class="ob-tpl-desc">${esc(t.desc)}</p>
-                <div class="ob-tpl-foot">
-                  <span class="ob-tpl-meta">${esc(t.meta)}</span>
-                  <div class="ob-tpl-actions">
-                    <button type="button" class="btn xs ghost" data-ob-copy-tpl="${esc(t.id)}" aria-label="${esc(t.title)} 에이전트 프롬프트 복사">프롬프트 복사</button>
-                    <button type="button" class="btn sm" data-ob-tpl="${esc(t.id)}">템플릿 사용</button>
-                  </div>
-                </div>
-              </article>
-            `).join('')}
-          </div>
-          <span class="sr-only" id="obLiveRegion" aria-live="polite"></span>
-        </section>
       </div>
     `;
 
@@ -633,6 +384,8 @@
       };
       row.addEventListener('click', pick);
       row.addEventListener('keydown', e => {
+        const ime = (typeof isImeComposing === "function") ? isImeComposing(e) : Boolean(e && (e.isComposing || e.keyCode === 229 || e.which === 229));
+        if (ime) return;
         if (e.target.closest('button')) return;
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(e); }
       });
@@ -699,7 +452,10 @@
       draftInp.focus();
     }));
 
+    let obDraftIdemKey = makeIdempotencyKey();
+    let obDraftInFlight = false;
     el.querySelector('#btnObDraftSubmit')?.addEventListener('click', async () => {
+      if (obDraftInFlight) return;
       const d = analyzeQuickDraft(draftInp ? draftInp.value : '');
       if (!d.text) {
         if (draftMsg) { draftMsg.textContent = '작업 내용을 한 줄 이상 입력해 주세요.'; draftMsg.className = 'ob-inline-msg err'; }
@@ -712,47 +468,37 @@
         return;
       }
       const btn = el.querySelector('#btnObDraftSubmit');
-      if (btn) btn.disabled = true;
-      try {
-        const title = d.text.split(/\r?\n/)[0].slice(0, 120);
-        const now = Date.now();
-        await api('/api/tasks', {
-          method: 'POST',
-          body: JSON.stringify({
-            project_id: d.proj.project_id,
-            area_id: d.area ? d.area.area_id : '',
-            milestone_id: d.milestone ? d.milestone.milestone_id : null,
-            title,
-            priority: d.priority,
-            start_at: now,
-            due_at: now + 3 * 86400000,
-          }),
-        });
-        state.obDraftText = '';
-        toast(`과제가 등록되었습니다 (${d.priority} · ${d.area ? d.area.name : '기본'})`, 'ok');
-        await refreshAll();
-        renderOnboardingHome(el);
-      } catch (err) {
-        if (draftMsg) { draftMsg.textContent = `등록 실패: ${err.message}`; draftMsg.className = 'ob-inline-msg err'; }
-      } finally {
-        if (btn) btn.disabled = false;
-      }
+      await runWithSubmitGuard(btn, async () => {
+        try {
+          const title = d.text.split(/\r?\n/)[0].slice(0, 120);
+          const now = Date.now();
+          await api('/api/tasks', {
+            method: 'POST',
+            headers: idempotencyHeaders(obDraftIdemKey),
+            body: JSON.stringify({
+              project_id: d.proj.project_id,
+              area_id: d.area ? d.area.area_id : '',
+              milestone_id: d.milestone ? d.milestone.milestone_id : null,
+              title,
+              priority: d.priority,
+              start_at: now,
+              due_at: now + 3 * 86400000,
+            }),
+          });
+          obDraftIdemKey = makeIdempotencyKey();
+          state.obDraftText = '';
+          toast(`과제가 등록되었습니다 (${d.priority} · ${d.area ? d.area.name : '기본'})`, 'ok');
+          await refreshAll();
+          renderOnboardingHome(el);
+        } catch (err) {
+          if (draftMsg) { draftMsg.textContent = `등록 실패: ${err.message}`; draftMsg.className = 'ob-inline-msg err'; }
+        }
+      }, {
+        busyLabel: '저장하는 중…',
+        isLocked: () => obDraftInFlight,
+        setLocked: v => { obDraftInFlight = v; },
+      });
     });
-
-    el.querySelectorAll('[data-ob-cat]').forEach(tab => tab.addEventListener('click', () => {
-      state.obTplCat = tab.dataset.obCat;
-      renderOnboardingHome(el);
-    }));
-    el.querySelectorAll('[data-ob-tpl]').forEach(btn => btn.addEventListener('click', () => {
-      const tpl = ONBOARDING_TEMPLATES.find(x => x.id === btn.dataset.obTpl);
-      if (tpl) applyOnboardingTemplate(tpl);
-    }));
-    const liveEl = el.querySelector('#obLiveRegion');
-    el.querySelectorAll('[data-ob-copy-tpl]').forEach(btn => btn.addEventListener('click', () => {
-      const tpl = ONBOARDING_TEMPLATES.find(x => x.id === btn.dataset.obCopyTpl);
-      if (!tpl) return;
-      copyWithFeedback(tpl.prompt, btn, liveEl, `"${tpl.title}" 에이전트 프롬프트가 복사되었습니다.`);
-    }));
   }
 
   // =========================================================
@@ -895,7 +641,8 @@
   }
 
   // 재전송: 담당 피어 재배정(브로커 재전달) → 연결 논의 채널 웨이크 코멘트 순서의 폴백
-  async function recoverTaskResend(t) {
+  async function recoverTaskResend(t, idemKey) {
+    const key = idemKey || makeIdempotencyKey();
     const cur = (state.tasks || []).find(x => x.task_id === t.task_id) || t;
     const assignee = cur.assignee_id || t.assignee_id || '';
     const status = wsTaskStatus(cur);
@@ -903,6 +650,7 @@
       try {
         const res = await api(`/api/tasks/${encodeURIComponent(cur.task_id)}/assign`, {
           method: 'POST',
+          headers: idempotencyHeaders(key),
           body: JSON.stringify({ assignee_id: assignee, dispatch_broker: true, actor: 'human' })
         });
         const dispatched = Boolean(res && (res.dispatch || res.broker_msg_id));
@@ -918,6 +666,7 @@
       try {
         await api(`/api/threads/${encodeURIComponent(thr.thread_id)}/comments`, {
           method: 'POST',
+          headers: idempotencyHeaders(key),
           body: JSON.stringify({
             author: 'human',
             body: `@${assignee || 'agent'} [재전송] 과제 ${cur.task_id} "${cur.title}" — 중단된 지점부터 이어서 진행해 주세요.`,
@@ -939,15 +688,17 @@
   }
 
   // 이어하기: 허용 전이에 맞춰 상태 복구(체크포인트) 후 담당 피어 재전송
-  async function recoverTaskContinue(t) {
+  async function recoverTaskContinue(t, idemKey) {
+    const key = idemKey || makeIdempotencyKey();
     const target = taskContinueTarget(t && t.status);
     if (!target) {
       toast(`현재 상태(${t.status})에서는 전이 불가 — 재전송만 실행합니다.`, 'info');
-      return recoverTaskResend(t);
+      return recoverTaskResend(t, key);
     }
     try {
       const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
         method: 'POST',
+        headers: idempotencyHeaders(key),
         body: JSON.stringify({ status: target, actor: 'human' })
       });
       toast(`${fmtHumanId(t.task_id, 'task')} → ${target} 이어하기 전이 완료 (마지막 체크포인트부터)`, 'ok', undoToastAction(r?._undoEntryId));
@@ -955,15 +706,15 @@
       toast(`이어하기 전이 실패: ${err.message}`, 'err');
       throw err;
     }
-    await recoverTaskResend(t);
+    await recoverTaskResend(t, `${key}-resend`);
   }
 
-  async function wsRetryTask(taskId) {
+  async function wsRetryTask(taskId, idemKey) {
     const t = (state.tasks || []).find(x => x.task_id === taskId);
     if (!t) { toast(`과제 ${taskId}를 찾을 수 없습니다.`, 'err'); return; }
     try {
-      if (WS_RETRYABLE_TASK_STATUSES.has(wsTaskStatus(t))) await recoverTaskContinue(t);
-      else await recoverTaskResend(t);
+      if (WS_RETRYABLE_TASK_STATUSES.has(wsTaskStatus(t))) await recoverTaskContinue(t, idemKey);
+      else await recoverTaskResend(t, idemKey);
     } catch { /* 각 복구 함수 내부에서 toast 처리 */ }
   }
 
@@ -1183,8 +934,11 @@
   function bindUnifiedInboxActions(rootEl, opts = {}) {
     if (!rootEl) return;
     const stayOnInbox = Boolean(opts.stayOnInbox);
+    const inFlightBtns = new WeakSet();
     rootEl.querySelectorAll('[data-hm-act]').forEach(btn => btn.addEventListener('click', async ev => {
       ev.stopPropagation();
+      if (inFlightBtns.has(btn) || btn.disabled) return;
+      inFlightBtns.add(btn);
       const act = btn.dataset.hmAct;
       const targetType = btn.dataset.hmTargetType;
       const targetId = btn.dataset.hmTargetId;
@@ -1201,7 +955,9 @@
       };
       setErr('');
       const origTxt = btn.textContent;
+      const actIdemKey = btn.dataset.idemKey || (btn.dataset.idemKey = makeIdempotencyKey());
       siblingBtns.forEach(b => { b.disabled = true; });
+      btn.setAttribute('aria-busy', 'true');
       try {
         const findTask = id => (state.tasks || []).find(t => t && t.task_id === id) || null;
         const findInflight = id => {
@@ -1261,39 +1017,50 @@
           const inp = slotEl.querySelector('.hm-inline-inp');
           const confirmBtn = slotEl.querySelector('[data-hm-unblock-confirm]');
           const cancelBtn = slotEl.querySelector('[data-hm-inline-cancel]');
+          const unblockIdemKey = makeIdempotencyKey();
+          let unblockInFlight = false;
           const doUnblock = async () => {
+            if (unblockInFlight) return;
             setErr('');
             const note = String((inp && inp.value) || '').trim();
-            confirmBtn.disabled = true;
-            try {
-              if (note) {
-                await api(`/api/tasks/${encodeURIComponent(targetId)}/comments`, {
+            await runWithSubmitGuard(confirmBtn, async () => {
+              try {
+                if (note) {
+                  await api(`/api/tasks/${encodeURIComponent(targetId)}/comments`, {
+                    method: 'POST',
+                    headers: idempotencyHeaders(`${unblockIdemKey}-cmt`),
+                    body: JSON.stringify({ author: 'human', body: note, entry_kind: 'comment' }),
+                  });
+                }
+                const tk = findTask(targetId);
+                const nextSt = (tk && taskContinueTarget(tk.status)) || 'queued';
+                const r = await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
                   method: 'POST',
-                  body: JSON.stringify({ author: 'human', body: note, entry_kind: 'comment' }),
+                  headers: idempotencyHeaders(unblockIdemKey),
+                  body: JSON.stringify({ status: nextSt, actor: 'human' }),
                 });
+                toast(`${(tk && tk.title) || '할일'} 막힘을 풀었어요.`, 'ok', undoToastAction(r?._undoEntryId));
+                closeInlineSlot(slotEl);
+                const hadPending = Boolean(state.pendingSseRefresh);
+                flushAfterInlineClose();
+                if (!hadPending || state.pendingSseRefresh) {
+                  state.pendingSseRefresh = false;
+                  await refreshAll();
+                }
+              } catch (e2) {
+                setErr((e2 && e2.message) ? e2.message : '막힘 해제에 실패했어요.');
               }
-              const tk = findTask(targetId);
-              const nextSt = (tk && taskContinueTarget(tk.status)) || 'queued';
-              const r = await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
-                method: 'POST',
-                body: JSON.stringify({ status: nextSt, actor: 'human' }),
-              });
-              toast(`${(tk && tk.title) || '할일'} 막힘을 풀었어요.`, 'ok', undoToastAction(r?._undoEntryId));
-              closeInlineSlot(slotEl);
-              const hadPending = Boolean(state.pendingSseRefresh);
-              flushAfterInlineClose();
-              if (!hadPending || state.pendingSseRefresh) {
-                state.pendingSseRefresh = false;
-                await refreshAll();
-              }
-            } catch (e2) {
-              setErr((e2 && e2.message) ? e2.message : '막힘 해제에 실패했어요.');
-              confirmBtn.disabled = false;
-            }
+            }, {
+              busyLabel: '처리하는 중…',
+              isLocked: () => unblockInFlight,
+              setLocked: v => { unblockInFlight = v; },
+            });
           };
           confirmBtn?.addEventListener('click', doUnblock);
           cancelBtn?.addEventListener('click', () => { closeInlineSlot(slotEl); flushAfterInlineClose(); });
           inp?.addEventListener('keydown', e2 => {
+            const ime = (typeof isImeComposing === "function") ? isImeComposing(e2) : Boolean(e2 && (e2.isComposing || e2.keyCode === 229 || e2.which === 229));
+            if (ime) return;
             if (e2.key === 'Enter') { e2.preventDefault(); doUnblock(); }
             else if (e2.key === 'Escape') { closeInlineSlot(slotEl); flushAfterInlineClose(); }
           });
@@ -1315,8 +1082,10 @@
           }
           const r = await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
             method: 'POST',
+            headers: idempotencyHeaders(actIdemKey),
             body: JSON.stringify({ status: 'done', actor: 'human' }),
           });
+          delete btn.dataset.idemKey;
           toast(`${tk.title || '할일'} 마감 처리했어요.`, 'ok', undoToastAction(r?._undoEntryId));
           await refreshAll();
         } else if (act === 'inspect') {
@@ -1355,37 +1124,46 @@
             </div>`;
           const confirmBtn = slotEl.querySelector('[data-hm-reassign-confirm]');
           const cancelBtn = slotEl.querySelector('[data-hm-inline-cancel]');
+          const reassignIdemKey = makeIdempotencyKey();
+          let reassignInFlight = false;
           confirmBtn?.addEventListener('click', async () => {
+            if (reassignInFlight) return;
             setErr('');
-            confirmBtn.disabled = true;
-            try {
-              const curSt = String(tk.status || '').trim().toLowerCase();
-              const canRequeue = ['dispatched', 'accepted', 'running', 'verifying', 'verified', 'blocked'].includes(curSt);
-              if (canRequeue) {
-                await api(`/api/tasks/${encodeURIComponent(tk.task_id)}/transition`, {
-                  method: 'POST',
-                  body: JSON.stringify({ status: 'requeued', actor: 'human' }),
+            await runWithSubmitGuard(confirmBtn, async () => {
+              try {
+                const curSt = String(tk.status || '').trim().toLowerCase();
+                const canRequeue = ['dispatched', 'accepted', 'running', 'verifying', 'verified', 'blocked'].includes(curSt);
+                if (canRequeue) {
+                  await api(`/api/tasks/${encodeURIComponent(tk.task_id)}/transition`, {
+                    method: 'POST',
+                    headers: idempotencyHeaders(`${reassignIdemKey}-tr`),
+                    body: JSON.stringify({ status: 'requeued', actor: 'human' }),
+                  });
+                }
+                await api(`/api/tasks/${encodeURIComponent(tk.task_id)}`, {
+                  method: 'PATCH',
+                  headers: idempotencyHeaders(reassignIdemKey),
+                  body: JSON.stringify({ assignee_id: null, actor: 'human' }),
                 });
+                tk.status = canRequeue ? 'requeued' : tk.status;
+                tk.assignee_id = null;
+                tk.assignee_person_id = null;
+                toast(`${tk.title || '할일'} 담당을 떼어 다시 맡길 수 있게 했어요.`, 'ok');
+                closeInlineSlot(slotEl);
+                const hadPending = Boolean(state.pendingSseRefresh);
+                flushAfterInlineClose();
+                if (!hadPending || state.pendingSseRefresh) {
+                  state.pendingSseRefresh = false;
+                  await refreshAll();
+                }
+              } catch (e2) {
+                setErr((e2 && e2.message) ? e2.message : '다시 맡기기 처리에 실패했어요.');
               }
-              await api(`/api/tasks/${encodeURIComponent(tk.task_id)}`, {
-                method: 'PATCH',
-                body: JSON.stringify({ assignee_id: null, actor: 'human' }),
-              });
-              tk.status = canRequeue ? 'requeued' : tk.status;
-              tk.assignee_id = null;
-              tk.assignee_person_id = null;
-              toast(`${tk.title || '할일'} 담당을 떼어 다시 맡길 수 있게 했어요.`, 'ok');
-              closeInlineSlot(slotEl);
-              const hadPending = Boolean(state.pendingSseRefresh);
-              flushAfterInlineClose();
-              if (!hadPending || state.pendingSseRefresh) {
-                state.pendingSseRefresh = false;
-                await refreshAll();
-              }
-            } catch (e2) {
-              setErr((e2 && e2.message) ? e2.message : '다시 맡기기 처리에 실패했어요.');
-              confirmBtn.disabled = false;
-            }
+            }, {
+              busyLabel: '처리하는 중…',
+              isLocked: () => reassignInFlight,
+              setLocked: v => { reassignInFlight = v; },
+            });
           });
           cancelBtn?.addEventListener('click', () => { closeInlineSlot(slotEl); flushAfterInlineClose(); });
           confirmBtn?.focus();
@@ -1408,17 +1186,20 @@
           if (targetType === 'area' || inboxKind === 'area_approval') {
             await api(`/api/areas/${encodeURIComponent(targetId)}/approve`, {
               method: 'POST',
+              headers: idempotencyHeaders(actIdemKey),
               body: JSON.stringify({ approved_by: 'human' }),
             });
             toast('영역 경계를 승인했어요.', 'ok');
           } else {
             await api(`/api/tasks/${encodeURIComponent(targetId)}/approve-proposal`, {
               method: 'POST',
+              headers: idempotencyHeaders(actIdemKey),
               body: JSON.stringify({}),
             });
             const tk = findTask(targetId);
             toast(`${(tk && tk.title) || '제안된 할일'} 승인했어요.`, 'ok');
           }
+          delete btn.dataset.idemKey;
           await refreshAll();
         } else if (act === 'confirm_link' || act === 'dismiss_link') {
           if (!targetId || !evidenceId) throw new Error('할일 ID 또는 증거 ID가 없습니다.');
@@ -1426,8 +1207,10 @@
           const endpoint = isConfirm ? 'confirm-link' : 'dismiss-link';
           await api(`/api/tasks/${encodeURIComponent(targetId)}/evidence/${encodeURIComponent(evidenceId)}/${endpoint}`, {
             method: 'POST',
+            headers: idempotencyHeaders(actIdemKey),
             body: JSON.stringify({}),
           });
+          delete btn.dataset.idemKey;
           toast(isConfirm ? '이 할일의 통과로 연결을 확인했어요.' : '연결 후보를 제외했어요.', 'ok');
           await refreshAll();
         } else if (act === 'view_task') {
@@ -1439,6 +1222,8 @@
         setErr(msg);
         toast(msg, 'err');
       } finally {
+        inFlightBtns.delete(btn);
+        btn.removeAttribute('aria-busy');
         siblingBtns.forEach(b => { b.disabled = false; });
         btn.textContent = origTxt;
       }
@@ -2270,6 +2055,8 @@
       };
       c.addEventListener('click', runKpi);
       c.addEventListener('keydown', ev => {
+        const ime = (typeof isImeComposing === "function") ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+        if (ime) return;
         if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); runKpi(); }
       });
     });
@@ -2325,6 +2112,8 @@
       };
       c.addEventListener('click', runKpi);
       c.addEventListener('keydown', ev => {
+        const ime = (typeof isImeComposing === "function") ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+        if (ime) return;
         if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); runKpi(); }
       });
     });
@@ -2348,6 +2137,8 @@
         runMetric();
       });
       b.addEventListener('keydown', ev => {
+        const ime = (typeof isImeComposing === "function") ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+        if (ime) return;
         if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); runMetric(); }
       });
     });
@@ -2430,8 +2221,11 @@
     }));
     el.querySelectorAll('[data-ws-retry]').forEach(b => b.addEventListener('click', async e => {
       e.stopPropagation();
-      b.disabled = true;
-      try { await wsRetryTask(b.dataset.wsRetry); } finally { b.disabled = false; }
+      const retryKey = b.dataset.idemKey || (b.dataset.idemKey = makeIdempotencyKey());
+      await runWithSubmitGuard(b, async () => {
+        await wsRetryTask(b.dataset.wsRetry, retryKey);
+        delete b.dataset.idemKey;
+      }, { busyLabel: '재전송 중…' });
     }));
     // DA100-W4 (#97): Mobile home recent agent activity feed when few projects exist
     if (projs.length <= 2 && prefs.view === 'grid') {
@@ -2611,28 +2405,31 @@
     document.getElementById('btnInspEditProj').addEventListener('click', () => openProjectModal(p));
     document.getElementById('btnInspProjSyncGh')?.addEventListener('click', async e => {
       const btn = e.currentTarget;
-      btn.disabled = true;
-      btn.textContent = '⟳ 동기화 중...';
-      try {
-        const r = await api(`/api/projects/${encodeURIComponent(p.project_id)}/sync-github`, { method: 'POST', body: '{}' });
-        const errCount = Array.isArray(r?.errors) ? r.errors.length : 0;
-        const syncErr = r?.sync_error ? String(r.sync_error).trim() : '';
-        if (r?.ok === false || syncErr) {
-          toast(`GitHub 동기화 실패: ${syncErr || (errCount > 0 ? `오류 ${errCount}건` : '알 수 없는 오류')}`, 'err');
-        } else {
-          toast(`GitHub 동기화 완료 (${r?.synced_areas || 0}개 영역)`, 'ok');
+      const syncKey = btn.dataset.idemKey || (btn.dataset.idemKey = makeIdempotencyKey());
+      await runWithSubmitGuard(btn, async () => {
+        try {
+          const r = await api(`/api/projects/${encodeURIComponent(p.project_id)}/sync-github`, {
+            method: 'POST',
+            headers: idempotencyHeaders(syncKey),
+            body: '{}'
+          });
+          delete btn.dataset.idemKey;
+          const errCount = Array.isArray(r?.errors) ? r.errors.length : 0;
+          const syncErr = r?.sync_error ? String(r.sync_error).trim() : '';
+          if (r?.ok === false || syncErr) {
+            toast(`GitHub 동기화 실패: ${syncErr || (errCount > 0 ? `오류 ${errCount}건` : '알 수 없는 오류')}`, 'err');
+          } else {
+            toast(`GitHub 동기화 완료 (${r?.synced_areas || 0}개 영역)`, 'ok');
+          }
+          await refreshAll();
+          const refreshed = (state.projects || []).find(x => x.project_id === p.project_id);
+          if (refreshed && state.selected?.type === 'project' && state.selected?.id === p.project_id) {
+            openProjectInspector(refreshed);
+          }
+        } catch (err) {
+          toast(err.message, 'err');
         }
-        await refreshAll();
-        const refreshed = (state.projects || []).find(x => x.project_id === p.project_id);
-        if (refreshed && state.selected?.type === 'project' && state.selected?.id === p.project_id) {
-          openProjectInspector(refreshed);
-        }
-      } catch (err) {
-        toast(err.message, 'err');
-      } finally {
-        btn.disabled = false;
-        btn.textContent = '↻ GitHub 동기화';
-      }
+      }, { busyLabel: '동기화 중…' });
     });
     document.getElementById('btnInspProjAddArea')?.addEventListener('click', () => {
       if (state.projectId !== p.project_id) state.projectId = p.project_id;
