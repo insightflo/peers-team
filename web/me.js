@@ -74,6 +74,7 @@
     refreshInFlight: false,
     lastRefreshedAt: 0,
     lastFocusedBeforeDrawer: null,
+    lastFocusedTaskId: null,
     pollTimerId: null,
   };
 
@@ -760,7 +761,143 @@
     return btn;
   }
 
+  function isImeComposing(e) {
+    if (!e) return false;
+    return Boolean(e.isComposing || e.keyCode === 229 || e.which === 229);
+  }
+
+  function cssEscMe(s) {
+    return typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(String(s || ""))
+      : String(s || "").replace(/["\\]/g, "\\$&");
+  }
+
+  function isFocusableVisibleMe(node) {
+    if (!node || !node.isConnected || node.disabled || node.hidden) return false;
+    if (node.getAttribute && node.getAttribute("aria-hidden") === "true") return false;
+    if (node.closest && node.closest("[hidden]")) return false;
+    if (typeof node.getClientRects === "function" && node.getClientRects().length === 0) return false;
+    return typeof node.focus === "function";
+  }
+
+  function getPageScrollTop() {
+    if (typeof window !== "undefined" && typeof window.scrollY === "number") {
+      return Math.max(0, window.scrollY);
+    }
+    const se = document.scrollingElement || document.documentElement;
+    return se ? Math.max(0, se.scrollTop || 0) : 0;
+  }
+
+  function restorePageScrollTop(y) {
+    if (typeof y !== "number" || !Number.isFinite(y)) return;
+    if (Math.abs(getPageScrollTop() - y) < 1) return;
+    if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+      window.scrollTo({ top: y, behavior: "auto" });
+    } else {
+      const se = document.scrollingElement || document.documentElement;
+      if (se) se.scrollTop = y;
+    }
+  }
+
+  function captureTaskFocusSnapshot() {
+    const panel = $("panelTasks");
+    const drawer = $("taskDrawer");
+    if (!panel || panel.hidden || (drawer && !drawer.hidden)) return null;
+    const ae = document.activeElement;
+    if (!ae || ae === document.body || ae === document.documentElement || !panel.contains(ae)) {
+      return null;
+    }
+    const taskId = ae.getAttribute ? (ae.getAttribute("data-task-id") || "") : "";
+    const listEl = ae.closest ? ae.closest(".task-list") : null;
+    let listId = "";
+    let listIndex = -1;
+    if (listEl && listEl.id) {
+      listId = listEl.id;
+      const cards = Array.from(listEl.querySelectorAll(".task-card"));
+      listIndex = cards.indexOf(ae);
+    }
+    let selection = null;
+    const tag = String(ae.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA") {
+      try {
+        if (typeof ae.selectionStart === "number" && typeof ae.selectionEnd === "number") {
+          selection = {
+            start: ae.selectionStart,
+            end: ae.selectionEnd,
+            direction: ae.selectionDirection || "none",
+          };
+        }
+      } catch {}
+    }
+    return {
+      tag,
+      id: ae.id || "",
+      taskId,
+      listId,
+      listIndex,
+      ariaLabel: ae.getAttribute ? (ae.getAttribute("aria-label") || "") : "",
+      selection,
+    };
+  }
+
+  function restoreTaskFocusSnapshot(snap) {
+    if (!snap) return;
+    const panel = $("panelTasks");
+    const drawer = $("taskDrawer");
+    if (!panel || panel.hidden || (drawer && !drawer.hidden)) return;
+    const curAe = document.activeElement;
+    if (curAe && curAe !== document.body && curAe !== document.documentElement && !panel.contains(curAe)) {
+      return;
+    }
+    let target = null;
+    if (snap.id) {
+      const byId = $(snap.id);
+      if (byId && panel.contains(byId) && isFocusableVisibleMe(byId)) target = byId;
+    }
+    if (!target && snap.taskId) {
+      const byTask = panel.querySelector(`.task-card[data-task-id="${cssEscMe(snap.taskId)}"]`);
+      if (isFocusableVisibleMe(byTask)) target = byTask;
+    }
+    if (!target && snap.listId && snap.listIndex >= 0) {
+      const listEl = $(snap.listId);
+      if (listEl && !listEl.hidden) {
+        const cards = Array.from(listEl.querySelectorAll(".task-card")).filter((c) => isFocusableVisibleMe(c));
+        if (cards.length > 0) {
+          target = cards[Math.min(snap.listIndex, cards.length - 1)];
+        }
+      }
+    }
+    if (!target && snap.ariaLabel) {
+      const byLabel = panel.querySelector(`${snap.tag.toLowerCase()}[aria-label="${cssEscMe(snap.ariaLabel)}"]`);
+      if (isFocusableVisibleMe(byLabel)) target = byLabel;
+    }
+    if (!target) return;
+    try {
+      target.focus({ preventScroll: true });
+    } catch {
+      try { target.focus(); } catch {}
+    }
+    if (
+      snap.selection &&
+      (target.tagName === "INPUT" || target.tagName === "TEXTAREA") &&
+      String(target.tagName).toUpperCase() === snap.tag &&
+      typeof target.setSelectionRange === "function"
+    ) {
+      try {
+        const len = String(target.value || "").length;
+        const s = Math.min(Math.max(0, snap.selection.start), len);
+        const e = Math.min(Math.max(0, snap.selection.end), len);
+        target.setSelectionRange(s, e, snap.selection.direction || "none");
+      } catch {}
+    }
+  }
+
   function renderTasks() {
+    const panelTasks = $("panelTasks");
+    const shouldRestoreScroll = Boolean(panelTasks && !panelTasks.hidden);
+    const prevScrollY = shouldRestoreScroll ? getPageScrollTop() : null;
+    const focusSnap = captureTaskFocusSnapshot();
+
     const groups = {
       running: [],
       waiting: [],
@@ -849,6 +986,13 @@
       if (updated) {
         renderDrawerData(updated, { preserveInputs: true });
       }
+    }
+
+    if (shouldRestoreScroll && prevScrollY !== null) {
+      restorePageScrollTop(prevScrollY);
+    }
+    if (focusSnap) {
+      restoreTaskFocusSnapshot(focusSnap);
     }
   }
 
@@ -1074,6 +1218,7 @@
     const task = findTaskById(id);
     if (!task) return;
     state.lastFocusedBeforeDrawer = triggerEl || document.activeElement;
+    state.lastFocusedTaskId = id;
     state.selectedTaskId = id;
     renderTasks();
     renderDrawerData(task, { preserveInputs: false });
@@ -1088,12 +1233,28 @@
     $("drawerBackdrop").hidden = true;
     $("taskDrawer").hidden = true;
     document.body.classList.remove("drawer-open");
+    const lastTaskId = state.lastFocusedTaskId;
     state.selectedTaskId = null;
     state.blockFormOpenFor = null;
+    state.lastFocusedTaskId = null;
     const cards = document.querySelectorAll(".task-card.is-selected");
     cards.forEach((c) => c.classList.remove("is-selected"));
-    if (!options.skipFocusRestore && state.lastFocusedBeforeDrawer && typeof state.lastFocusedBeforeDrawer.focus === "function") {
-      state.lastFocusedBeforeDrawer.focus();
+    if (!options.skipFocusRestore) {
+      let restoreEl = state.lastFocusedBeforeDrawer;
+      if (!isFocusableVisibleMe(restoreEl) && lastTaskId) {
+        const panel = $("panelTasks");
+        if (panel && !panel.hidden) {
+          const fallback = panel.querySelector(`.task-card[data-task-id="${cssEscMe(lastTaskId)}"]`);
+          if (isFocusableVisibleMe(fallback)) restoreEl = fallback;
+        }
+      }
+      if (isFocusableVisibleMe(restoreEl)) {
+        try {
+          restoreEl.focus({ preventScroll: true });
+        } catch {
+          try { restoreEl.focus(); } catch {}
+        }
+      }
     }
   }
 
@@ -1504,10 +1665,19 @@
     $("drawerCloseBtn").addEventListener("click", () => closeDrawer());
 
     document.addEventListener("keydown", (ev) => {
+      if (isImeComposing(ev)) return;
       if (ev.key === "Escape" && !$("taskDrawer").hidden) {
         closeDrawer();
       }
     });
+
+    const guardImeEnterSubmit = (ev) => {
+      if (ev.key === "Enter" && isImeComposing(ev)) {
+        ev.preventDefault();
+      }
+    };
+    $("blockReasonInput").addEventListener("keydown", guardImeEnterSubmit);
+    $("deviceNameInput").addEventListener("keydown", guardImeEnterSubmit);
 
     $("btnStart").addEventListener("click", () => {
       updateTaskStatus({ status: "running" }, "할일을 시작했습니다.");

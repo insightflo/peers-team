@@ -272,7 +272,7 @@
       );
       // 1b. 도움말 · 온보딩 · 자가 진단 (ONB-R07/R09)
       catalog.push(
-        { id: 'act:onboarding', group: '도움말 · 온보딩 · 자가 진단', icon: 'sparkle', title: '시작하기 / 온보딩 홈 열기', sub: '역할 위저드 · 준비 상태 · 5단계 체크리스트 · 6종 템플릿', kbd: '', run: () => openOnboardingHome() },
+        { id: 'act:onboarding', group: '도움말 · 온보딩 · 자가 진단', icon: 'sparkle', title: '시작하기 / 온보딩 홈 열기', sub: '역할 위저드 · 준비 상태 · 5단계 체크리스트', kbd: '', run: () => openOnboardingHome() },
         { id: 'act:guide-quick', group: '도움말 · 온보딩 · 자가 진단', icon: 'book', title: '인앱 빠른 매뉴얼 (5분 시작)', sub: '5분 빠른 시작 · MCP 비교표 · 핵심 용어 · 자가 진단', kbd: '', run: () => openGuideModal('quickstart') },
         { id: 'act:guide-doctor', group: '도움말 · 온보딩 · 자가 진단', icon: 'stethoscope', title: '자가 진단 Doctor 실행', sub: 'API/SSE/인증/릴레이/장치 7종 점검 및 마스킹 리포트 복사', kbd: '', run: () => openGuideModal('doctor') },
         { id: 'act:add-dev', group: '도움말 · 온보딩 · 자가 진단', icon: 'plug', title: '새 에이전트 MCP 연결', sub: '5종 무설치 MCP 프리셋 · 실시간 연결 점검 · 리포터 온보딩', kbd: 'D', run: () => openAddDeviceModal() },
@@ -553,6 +553,7 @@
       renderCommandPaletteList(e.target.value);
     });
     document.getElementById('cmdInput')?.addEventListener('keydown', e => {
+      if (isImeComposing(e)) return;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         if (cmdItems.length) { cmdActiveIdx = (cmdActiveIdx + 1) % cmdItems.length; updateCmdSelectionHighlight(); }
@@ -569,6 +570,7 @@
     });
 
     window.addEventListener('keydown', e => {
+      if (isImeComposing(e)) return;
       const authOv = document.getElementById('authOverlay');
       if (authOv && !authOv.hidden) return;
       const cmdBd = document.getElementById('cmdBackdrop');
@@ -925,6 +927,7 @@
         toast('인스펙터 너비가 기본값으로 복원되었습니다.', 'ok');
       });
       resizerEl.addEventListener('keydown', e => {
+        if (isImeComposing(e)) return;
         const cur = Math.round(inspEl.getBoundingClientRect().width || 410);
         let next = null;
         if (e.key === 'ArrowLeft') next = Math.min(560, cur + 16);
@@ -964,7 +967,6 @@
       state.obRole = 'solo';
       state.obExpandedStep = null;
       state.obStepGuideOpen = null;
-      state.obTplCat = '인기';
       state.obDraftText = '';
       state.deviceTableOpen = false;
       state.topoPairLinks = true;
@@ -1050,6 +1052,7 @@
     const getVisibleFolderTabs = () => folderTabs.filter(t => !t.classList.contains('ft-work-hidden'));
     folderTabs.forEach(tab => {
       tab.addEventListener('keydown', e => {
+        if (isImeComposing(e)) return;
         const visTabs = getVisibleFolderTabs();
         if (!visTabs.length) return;
         const curIdx = visTabs.indexOf(tab);
@@ -1071,6 +1074,7 @@
       const box = document.getElementById(containerId);
       if (!box) return;
       box.addEventListener('keydown', e => {
+        if (isImeComposing(e)) return;
         if (e.key !== 'Tab') return;
         const isClosed = box.hidden
           || box.getAttribute('aria-hidden') === 'true'
@@ -1237,6 +1241,7 @@
     // R03-04: 모바일 FAB & 스피드 다이얼 (키보드 화살표 탐색 + 포커스 복구)
     document.getElementById('mobFab')?.addEventListener('click', toggleMobFabMenu);
     document.getElementById('mobFabMenu')?.addEventListener('keydown', e => {
+      if (isImeComposing(e)) return;
       const menu = e.currentTarget;
       const items = Array.from(menu.querySelectorAll('.mob-fab-item')).filter(el => !el.disabled && el.offsetParent !== null);
       if (!items.length) return;

@@ -1,7 +1,66 @@
 
   // =========================================================
-  // 액션 & 모달
+  // 액션 & 모달 (중복 제출 가드 · 멱등성 키 공용 헬퍼)
   // =========================================================
+  let _modalOpenSeq = 0;
+  let _modalSubmitInFlight = false;
+  let _modalIdempotencyKey = '';
+  let _syncGithubInFlight = false;
+  const _rebaseInFlightAreas = new Set();
+
+  function makeIdempotencyKey() {
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+      }
+    } catch { /* fallback */ }
+    return `idem-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  function idempotencyHeaders(key) {
+    const k = String(key || '').trim();
+    return k ? { 'X-Idempotency-Key': k } : {};
+  }
+
+  function currentModalIdempotencyKey() {
+    if (!_modalIdempotencyKey) _modalIdempotencyKey = makeIdempotencyKey();
+    return _modalIdempotencyKey;
+  }
+
+  async function runWithSubmitGuard(btn, fn, opts = {}) {
+    const guardMap = runWithSubmitGuard._inFlight || (runWithSubmitGuard._inFlight = new WeakSet());
+    const keyObj = btn && typeof btn === 'object' ? btn : null;
+    if (keyObj && guardMap.has(keyObj)) return undefined;
+    if (opts && typeof opts.isLocked === 'function' && opts.isLocked()) return undefined;
+    if (keyObj) guardMap.add(keyObj);
+    if (opts && typeof opts.setLocked === 'function') opts.setLocked(true);
+    const prevDisabled = keyObj ? Boolean(keyObj.disabled) : false;
+    const prevBusy = keyObj && typeof keyObj.getAttribute === 'function' ? keyObj.getAttribute('aria-busy') : null;
+    const prevText = keyObj ? keyObj.textContent : '';
+    const hasBusyLabel = Boolean(opts && opts.busyLabel && opts.keepLabel !== true);
+    const shouldRestore = () => (typeof opts.shouldRestore === 'function' ? opts.shouldRestore() : true);
+    if (keyObj) {
+      keyObj.disabled = true;
+      if (typeof keyObj.setAttribute === 'function') keyObj.setAttribute('aria-busy', 'true');
+      if (hasBusyLabel) keyObj.textContent = String(opts.busyLabel);
+    }
+    try {
+      return await fn();
+    } finally {
+      if (keyObj) guardMap.delete(keyObj);
+      if (keyObj && shouldRestore() && (typeof keyObj.isConnected === 'undefined' || keyObj.isConnected)) {
+        keyObj.disabled = prevDisabled;
+        if (prevBusy === null) {
+          if (typeof keyObj.removeAttribute === 'function') keyObj.removeAttribute('aria-busy');
+        } else if (typeof keyObj.setAttribute === 'function') {
+          keyObj.setAttribute('aria-busy', prevBusy);
+        }
+        if (hasBusyLabel) keyObj.textContent = prevText;
+      }
+      if (opts && typeof opts.setLocked === 'function' && shouldRestore()) opts.setLocked(false);
+    }
+  }
+
   function resolveMilestoneBroadcastPreview(milestoneId) {
     const wbsMs = (state.wbs && Array.isArray(state.wbs.milestones))
       ? state.wbs.milestones.find(m => String(m.milestone_id) === String(milestoneId))
@@ -45,7 +104,11 @@
   async function broadcastMilestone(milestoneId, opts = {}) {
     if (!milestoneId) return;
     if (opts && opts.skipConfirm) {
-      const r = await api(`/api/milestones/${encodeURIComponent(milestoneId)}/broadcast`, { method: 'POST', body: '{}' });
+      const r = await api(`/api/milestones/${encodeURIComponent(milestoneId)}/broadcast`, {
+        method: 'POST',
+        headers: idempotencyHeaders(makeIdempotencyKey()),
+        body: '{}'
+      });
       toast(`목표 공지를 보냈어요 (${r.notified_count || 0}명)`, 'ok');
       await refreshAll();
       return r;
@@ -72,11 +135,13 @@
     `;
     openModal('팀 공지 보내기', bodyHtml, async () => {
       const errEl = document.getElementById('bcastInlineErr');
-      const submitBtn = document.getElementById('btnSubmitModal');
       if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
-      if (submitBtn) submitBtn.disabled = true;
       try {
-        const r = await api(`/api/milestones/${encodeURIComponent(milestoneId)}/broadcast`, { method: 'POST', body: '{}' });
+        const r = await api(`/api/milestones/${encodeURIComponent(milestoneId)}/broadcast`, {
+          method: 'POST',
+          headers: idempotencyHeaders(currentModalIdempotencyKey()),
+          body: '{}'
+        });
         closeModal(true);
         toast(`목표 공지를 보냈어요 (${r.notified_count || 0}명)`, 'ok');
         await refreshAll();
@@ -87,19 +152,23 @@
         } else {
           toast(err.message, 'err');
         }
-      } finally {
-        if (submitBtn) submitBtn.disabled = false;
       }
-    });
+    }, false, null, { submitBusyLabel: '보내는 중…' });
     const submitBtn = document.getElementById('btnSubmitModal');
     if (submitBtn) submitBtn.textContent = '팀 공지 보내기';
   }
 
   async function syncGithub() {
+    if (_syncGithubInFlight) return;
     const pid = activeProjectIdFallback();
     if (!pid) return toast('프로젝트를 선택하세요.', 'err');
+    _syncGithubInFlight = true;
     try {
-      const r = await api(`/api/projects/${encodeURIComponent(pid)}/sync-github`, { method: 'POST', body: '{}' });
+      const r = await api(`/api/projects/${encodeURIComponent(pid)}/sync-github`, {
+        method: 'POST',
+        headers: idempotencyHeaders(makeIdempotencyKey()),
+        body: '{}'
+      });
       const errCount = Array.isArray(r?.errors) ? r.errors.length : 0;
       const syncErr = r?.sync_error ? String(r.sync_error).trim() : '';
       if (r?.ok === false || syncErr) {
@@ -110,14 +179,18 @@
       }
       await refreshAll();
     } catch (err) { toast(err.message, 'err'); }
+    finally { _syncGithubInFlight = false; }
   }
 
   async function createRebaseTask(areaId, areaName) {
+    if (_rebaseInFlightAreas.has(areaId)) return;
     const pid = activeProjectIdFallback();
     const mid = state.milestoneId || state.overview?.milestones?.[0]?.milestone_id || '';
+    _rebaseInFlightAreas.add(areaId);
     try {
       await api('/api/tasks', {
         method: 'POST',
+        headers: idempotencyHeaders(makeIdempotencyKey()),
         body: JSON.stringify({
           project_id: pid, milestone_id: mid || undefined, area_id: areaId,
           title: `[rebase] ${areaName} 브랜치 최신화`, priority: 'P1'
@@ -126,6 +199,7 @@
       toast('리베이스 할일이 추가됐어요.', 'ok');
       await refreshAll();
     } catch (err) { toast(err.message, 'err'); }
+    finally { _rebaseInFlightAreas.delete(areaId); }
   }
 
   async function rotateDeviceToken(hostId) {
@@ -152,16 +226,22 @@
 
   async function syncBroker() {
     const btn = document.getElementById('btnBrokerSync');
-    if (btn) btn.disabled = true;
-    try {
-      const r = await api('/api/broker/sync', { method: 'POST', body: '{}' });
-      toast(`브로커 동기화 완료 (컴퓨터 ${r.hosts_synced ?? 0} · 팀원 ${r.members_synced ?? 0} · 총 ${r.total_peers ?? 0}명)`, 'ok');
-      await refreshAll();
-    } catch (err) {
-      toast(err.message, 'err');
-    } finally {
-      if (btn) btn.disabled = false;
-    }
+    const syncKey = (btn && btn.dataset && btn.dataset.idemKey) || makeIdempotencyKey();
+    if (btn && btn.dataset) btn.dataset.idemKey = syncKey;
+    await runWithSubmitGuard(btn, async () => {
+      try {
+        const r = await api('/api/broker/sync', {
+          method: 'POST',
+          headers: idempotencyHeaders(syncKey),
+          body: '{}'
+        });
+        if (btn && btn.dataset) delete btn.dataset.idemKey;
+        toast(`브로커 동기화 완료 (컴퓨터 ${r.hosts_synced ?? 0} · 팀원 ${r.members_synced ?? 0} · 총 ${r.total_peers ?? 0}명)`, 'ok');
+        await refreshAll();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }, { busyLabel: '동기화 중…' });
   }
 
   function openModal(title, bodyHtml, onSubmit, showArchiveBtn = false, onArchive = null, opts = {}) {
@@ -175,16 +255,39 @@
     }
     state._modalCleanup = null;
     state._modalBeforeClose = null;
+    _modalOpenSeq += 1;
+    const openSeq = _modalOpenSeq;
+    _modalSubmitInFlight = false;
+    _modalIdempotencyKey = makeIdempotencyKey();
     state._prevModalFocus = document.activeElement;
     const card = document.querySelector('#modalBackdrop .modal-card');
     if (card) card.classList.toggle('modal-wide', Boolean(opts && opts.wide));
     document.getElementById('modalTitle').textContent = title;
     document.getElementById('modalBody').innerHTML = bodyHtml;
-    state.modalOnSubmit = onSubmit;
     const submitBtn = document.getElementById('btnSubmitModal');
     const cancelBtn = document.getElementById('btnCancelModal');
-    if (submitBtn) { submitBtn.hidden = false; submitBtn.textContent = '저장'; submitBtn.classList.remove('danger'); submitBtn.classList.add('primary'); }
+    if (submitBtn) {
+      submitBtn.hidden = false;
+      submitBtn.disabled = false;
+      submitBtn.removeAttribute('aria-busy');
+      submitBtn.textContent = '저장';
+      submitBtn.classList.remove('danger');
+      submitBtn.classList.add('primary');
+    }
     if (cancelBtn) cancelBtn.textContent = '취소';
+    const busyLabel = (opts && opts.submitBusyLabel !== undefined) ? opts.submitBusyLabel : '저장하는 중…';
+    state.modalOnSubmit = typeof onSubmit === 'function'
+      ? async () => {
+          if (_modalSubmitInFlight) return undefined;
+          return runWithSubmitGuard(submitBtn, onSubmit, {
+            busyLabel,
+            keepLabel: busyLabel === '',
+            isLocked: () => _modalSubmitInFlight,
+            setLocked: v => { _modalSubmitInFlight = v; },
+            shouldRestore: () => _modalOpenSeq === openSeq,
+          });
+        }
+      : null;
     const foot = document.getElementById('modalFoot');
     const oldArch = foot.querySelector('#btnModalArchive');
     if (oldArch) oldArch.remove();
@@ -195,7 +298,12 @@
       b.className = 'btn sm danger';
       b.style.marginRight = 'auto';
       b.textContent = '프로젝트 보관';
-      b.addEventListener('click', onArchive);
+      b.addEventListener('click', () => {
+        runWithSubmitGuard(b, onArchive, {
+          busyLabel: '보관하는 중…',
+          shouldRestore: () => _modalOpenSeq === openSeq,
+        });
+      });
       foot.prepend(b);
     }
     document.getElementById('modalBackdrop').hidden = false;
@@ -245,6 +353,13 @@
     document.getElementById('modalBackdrop').hidden = true;
     document.body.classList.remove('w4-modal-open');
     MobLayerStack.popLayer('modal');
+    _modalSubmitInFlight = false;
+    _modalIdempotencyKey = '';
+    const submitBtn = document.getElementById('btnSubmitModal');
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.removeAttribute('aria-busy');
+    }
     state.modalOnSubmit = null;
     const prev = state._prevModalFocus;
     state._prevModalFocus = null;
@@ -334,20 +449,24 @@
         ci_ready: document.getElementById('mpCi').checked ? 1 : 0,
         ruleset_ready: document.getElementById('mpRule').checked ? 1 : 0
       };
+      const idemHeaders = idempotencyHeaders(currentModalIdempotencyKey());
       if (!isEdit) {
         const pid = document.getElementById('mpId').value.trim();
         if (pid) payload.project_id = pid;
-        await api('/api/projects', { method: 'POST', body: JSON.stringify(payload) });
+        await api('/api/projects', { method: 'POST', headers: idemHeaders, body: JSON.stringify(payload) });
         toast('프로젝트가 등록되었습니다.', 'ok');
       } else {
-        await api(`/api/projects/${encodeURIComponent(proj.project_id)}`, { method: 'PATCH', body: JSON.stringify(payload) });
+        await api(`/api/projects/${encodeURIComponent(proj.project_id)}`, { method: 'PATCH', headers: idemHeaders, body: JSON.stringify(payload) });
         toast('프로젝트 정보가 수정되었습니다.', 'ok');
       }
       closeModal(true);
       await refreshAll();
     }, isEdit, async () => {
       if (!confirm(`${proj.project_id} 프로젝트를 보관하시겠습니까?`)) return;
-      await api(`/api/projects/${encodeURIComponent(proj.project_id)}`, { method: 'DELETE' });
+      await api(`/api/projects/${encodeURIComponent(proj.project_id)}`, {
+        method: 'DELETE',
+        headers: idempotencyHeaders(`${currentModalIdempotencyKey()}-archive`),
+      });
       toast('프로젝트가 보관되었습니다.', 'ok');
       if (state.projectId === proj.project_id) state.projectId = '';
       closeModal(true);
@@ -390,6 +509,7 @@
     `, async () => {
       await api('/api/milestones', {
         method: 'POST',
+        headers: idempotencyHeaders(currentModalIdempotencyKey()),
         body: JSON.stringify({
           project_id: pid,
           milestone_id: document.getElementById('mmId').value.trim() || undefined,
@@ -472,6 +592,7 @@
       }
       await api('/api/tasks', {
         method: 'POST',
+        headers: idempotencyHeaders(currentModalIdempotencyKey()),
         body: JSON.stringify(taskBody)
       });
       toast('할일이 추가됐어요.', 'ok');
@@ -501,6 +622,7 @@
       const globs = document.getElementById('maGlobs').value.split(',').map(s => s.trim()).filter(Boolean);
       await api('/api/areas', {
         method: 'POST',
+        headers: idempotencyHeaders(currentModalIdempotencyKey()),
         body: JSON.stringify({
           project_id: pid,
           name: document.getElementById('maName').value.trim(),
@@ -539,6 +661,7 @@
     `, async () => {
       await api('/api/threads', {
         method: 'POST',
+        headers: idempotencyHeaders(currentModalIdempotencyKey()),
         body: JSON.stringify({
           project_id: pid,
           title: document.getElementById('mthTitle').value.trim(),
@@ -1156,50 +1279,50 @@
       });
     });
 
+    let mcpIdemKey = makeIdempotencyKey();
     document.getElementById('btnIssueMcpToken').addEventListener('click', async () => {
       const btn = document.getElementById('btnIssueMcpToken');
       const displayName = document.getElementById('onbMcpDisplayName').value.trim();
       const teamdUrl = document.getElementById('onbMcpTeamdUrl').value.trim();
       setInlineStatus('onbMcpStatus', '', '');
-      btn.disabled = true;
-      btn.setAttribute('aria-busy', 'true');
-      try {
-        const r = await api('/api/devices/mcp-token', {
-          method: 'POST',
-          body: JSON.stringify({
-            display_name: displayName || undefined,
-            teamd_url: teamdUrl || undefined
-          })
-        });
-        mcpIssued = r || {};
-        tokenIssuedUncopied = true;
-        stepState.named = true;
-        stepState.issued = true;
-        stepState.copied = false;
-        stepState.connected = false;
-        syncStepper();
-        const hostEl = document.getElementById('onbMcpHostLabel');
-        if (hostEl) hostEl.textContent = r.host_id ? `Host ID: ${r.host_id}` : '';
-        renderMcpToolChips(r.tools);
-        syncMcpSnippetView();
-        const epEl = document.getElementById('onbMcpEndpoint');
-        if (epEl) epEl.textContent = r.mcp_url ? `Endpoint: ${r.mcp_url}` : '';
-        const fpEl = document.getElementById('onbMcpFingerprint');
-        if (fpEl) fpEl.textContent = await formatCodeFingerprint(r.token || '', r.mcp_url || teamdUrl || defaultTeamdUrl);
-        const curlEl = document.getElementById('onbMcpCurlProbe');
-        if (curlEl) curlEl.textContent = (r.snippets && r.snippets.curl_probe) ? r.snippets.curl_probe : '';
-        document.getElementById('onbMcpResultBox').hidden = false;
-        startFirstConnectionWatch(r.host_id || '');
-        toast('무설치 MCP 키와 1줄 설정이 생성되었습니다.', 'ok');
-        refreshAll().catch(() => {});
-      } catch (err) {
-        const msg = (err && err.message) ? err.message : 'MCP 키 발급에 실패했습니다.';
-        setInlineStatus('onbMcpStatus', msg, 'err');
-        toast(msg, 'err');
-      } finally {
-        btn.disabled = false;
-        btn.removeAttribute('aria-busy');
-      }
+      await runWithSubmitGuard(btn, async () => {
+        try {
+          const r = await api('/api/devices/mcp-token', {
+            method: 'POST',
+            headers: idempotencyHeaders(mcpIdemKey),
+            body: JSON.stringify({
+              display_name: displayName || undefined,
+              teamd_url: teamdUrl || undefined
+            })
+          });
+          mcpIdemKey = makeIdempotencyKey();
+          mcpIssued = r || {};
+          tokenIssuedUncopied = true;
+          stepState.named = true;
+          stepState.issued = true;
+          stepState.copied = false;
+          stepState.connected = false;
+          syncStepper();
+          const hostEl = document.getElementById('onbMcpHostLabel');
+          if (hostEl) hostEl.textContent = r.host_id ? `Host ID: ${r.host_id}` : '';
+          renderMcpToolChips(r.tools);
+          syncMcpSnippetView();
+          const epEl = document.getElementById('onbMcpEndpoint');
+          if (epEl) epEl.textContent = r.mcp_url ? `Endpoint: ${r.mcp_url}` : '';
+          const fpEl = document.getElementById('onbMcpFingerprint');
+          if (fpEl) fpEl.textContent = await formatCodeFingerprint(r.token || '', r.mcp_url || teamdUrl || defaultTeamdUrl);
+          const curlEl = document.getElementById('onbMcpCurlProbe');
+          if (curlEl) curlEl.textContent = (r.snippets && r.snippets.curl_probe) ? r.snippets.curl_probe : '';
+          document.getElementById('onbMcpResultBox').hidden = false;
+          startFirstConnectionWatch(r.host_id || '');
+          toast('무설치 MCP 키와 1줄 설정이 생성되었습니다.', 'ok');
+          refreshAll().catch(() => {});
+        } catch (err) {
+          const msg = (err && err.message) ? err.message : 'MCP 키 발급에 실패했습니다.';
+          setInlineStatus('onbMcpStatus', msg, 'err');
+          toast(msg, 'err');
+        }
+      }, { busyLabel: '발급하는 중…' });
     });
 
     document.getElementById('onbMcpTeamdUrl')?.addEventListener('input', e => {
@@ -1285,49 +1408,49 @@
       copyWithFeedback(document.getElementById('onbRelayFlagsCode')?.textContent, e.currentTarget, copyLive, 'Blind E2EE Relay 환경변수가 복사되었습니다.');
     });
 
+    let enrollIdemKey = makeIdempotencyKey();
     document.getElementById('btnIssueEnrollToken').addEventListener('click', async () => {
       const btn = document.getElementById('btnIssueEnrollToken');
       const displayName = document.getElementById('onbDisplayName').value.trim();
       const teamdUrl = document.getElementById('onbTeamdUrl').value.trim();
       setInlineStatus('onbInstallerStatus', '', '');
-      btn.disabled = true;
-      btn.setAttribute('aria-busy', 'true');
-      try {
-        const r = await api('/api/devices/enroll-token', {
-          method: 'POST',
-          body: JSON.stringify({
-            os: selectedOs,
-            display_name: displayName || undefined,
-            teamd_url: teamdUrl || undefined
-          })
-        });
-        tokenIssuedUncopied = true;
-        stepState.named = true;
-        stepState.issued = true;
-        stepState.copied = false;
-        stepState.connected = false;
-        syncStepper();
-        document.getElementById('onbCodeLabel').textContent = r.code ? `코드: ${r.code}` : '';
-        const dl = document.getElementById('onbDownloadLink');
-        dl.href = `${API_BASE}${r.installer_url}`;
-        document.getElementById('onbOneLiner').textContent = r.one_liner || '';
-        const fragParams = new URLSearchParams({ os: selectedOs, c: r.code || '', u: teamdUrl || defaultTeamdUrl });
-        const fragUrl = `${location.origin}${location.pathname}#enroll=${encodeURIComponent(fragParams.toString())}`;
-        const fragEl = document.getElementById('onbFragLink');
-        if (fragEl) fragEl.textContent = fragUrl;
-        const fpEl = document.getElementById('onbFingerprint');
-        if (fpEl) fpEl.textContent = await formatCodeFingerprint(r.code || '', teamdUrl || defaultTeamdUrl);
-        document.getElementById('onbResultBox').hidden = false;
-        startFirstConnectionWatch('');
-        toast('1회용 연결 코드가 발급되었습니다.', 'ok');
-      } catch (err) {
-        const msg = (err && err.message) ? err.message : '연결 코드 발급에 실패했습니다.';
-        setInlineStatus('onbInstallerStatus', msg, 'err');
-        toast(msg, 'err');
-      } finally {
-        btn.disabled = false;
-        btn.removeAttribute('aria-busy');
-      }
+      await runWithSubmitGuard(btn, async () => {
+        try {
+          const r = await api('/api/devices/enroll-token', {
+            method: 'POST',
+            headers: idempotencyHeaders(enrollIdemKey),
+            body: JSON.stringify({
+              os: selectedOs,
+              display_name: displayName || undefined,
+              teamd_url: teamdUrl || undefined
+            })
+          });
+          enrollIdemKey = makeIdempotencyKey();
+          tokenIssuedUncopied = true;
+          stepState.named = true;
+          stepState.issued = true;
+          stepState.copied = false;
+          stepState.connected = false;
+          syncStepper();
+          document.getElementById('onbCodeLabel').textContent = r.code ? `코드: ${r.code}` : '';
+          const dl = document.getElementById('onbDownloadLink');
+          dl.href = `${API_BASE}${r.installer_url}`;
+          document.getElementById('onbOneLiner').textContent = r.one_liner || '';
+          const fragParams = new URLSearchParams({ os: selectedOs, c: r.code || '', u: teamdUrl || defaultTeamdUrl });
+          const fragUrl = `${location.origin}${location.pathname}#enroll=${encodeURIComponent(fragParams.toString())}`;
+          const fragEl = document.getElementById('onbFragLink');
+          if (fragEl) fragEl.textContent = fragUrl;
+          const fpEl = document.getElementById('onbFingerprint');
+          if (fpEl) fpEl.textContent = await formatCodeFingerprint(r.code || '', teamdUrl || defaultTeamdUrl);
+          document.getElementById('onbResultBox').hidden = false;
+          startFirstConnectionWatch('');
+          toast('1회용 연결 코드가 발급되었습니다.', 'ok');
+        } catch (err) {
+          const msg = (err && err.message) ? err.message : '연결 코드 발급에 실패했습니다.';
+          setInlineStatus('onbInstallerStatus', msg, 'err');
+          toast(msg, 'err');
+        }
+      }, { busyLabel: '발급하는 중…' });
     });
 
     document.getElementById('onbDownloadLink')?.addEventListener('click', () => markTokenCopied());
@@ -1346,7 +1469,9 @@
       copyWithFeedback(document.getElementById('onbFingerprint')?.textContent, e.currentTarget, copyLive, '연결 코드 SHA-256 지문이 복사되었습니다.');
     });
 
-    document.getElementById('btnManualDeviceAdd').addEventListener('click', async () => {
+    let manualDevIdemKey = makeIdempotencyKey();
+    document.getElementById('btnManualDeviceAdd').addEventListener('click', async e => {
+      const btn = e.currentTarget;
       const hostId = document.getElementById('mdHost').value.trim();
       const displayName = document.getElementById('mdName').value.trim();
       const tailscaleIp = document.getElementById('mdIp').value.trim();
@@ -1355,24 +1480,28 @@
         return toast('Host ID와 표시명을 입력하세요.', 'err');
       }
       setInlineStatus('onbInstallerStatus', '', '');
-      try {
-        const r = await api('/api/devices', {
-          method: 'POST',
-          body: JSON.stringify({
-            host_id: hostId,
-            display_name: displayName,
-            tailscale_ip: tailscaleIp || undefined
-          })
-        });
-        tokenIssuedUncopied = false;
-        closeModal(true);
-        showTokenModal(r.host_id, r.token);
-        await refreshAll();
-      } catch (err) {
-        const msg = (err && err.message) ? err.message : '수동 등록에 실패했습니다.';
-        setInlineStatus('onbInstallerStatus', msg, 'err');
-        toast(msg, 'err');
-      }
+      await runWithSubmitGuard(btn, async () => {
+        try {
+          const r = await api('/api/devices', {
+            method: 'POST',
+            headers: idempotencyHeaders(manualDevIdemKey),
+            body: JSON.stringify({
+              host_id: hostId,
+              display_name: displayName,
+              tailscale_ip: tailscaleIp || undefined
+            })
+          });
+          manualDevIdemKey = makeIdempotencyKey();
+          tokenIssuedUncopied = false;
+          closeModal(true);
+          showTokenModal(r.host_id, r.token);
+          await refreshAll();
+        } catch (err) {
+          const msg = (err && err.message) ? err.message : '수동 등록에 실패했습니다.';
+          setInlineStatus('onbInstallerStatus', msg, 'err');
+          toast(msg, 'err');
+        }
+      }, { busyLabel: '등록하는 중…' });
     });
 
     if (tabMcp) tabMcp.focus();
@@ -1577,7 +1706,7 @@
           </div>
           <div class="guide-card">
             <div class="guide-card-head"><b>3. 시작하기 홈 위저드</b><span class="badge cyan">5단계 가이드</span></div>
-            <p>역할별 추천 체크리스트, 한 줄 할일 초안 작성기, 6종 시작 틀을 한 화면에서 진행해요.</p>
+            <p>역할별 추천 체크리스트와 한 줄 할일 초안 작성기를 한 화면에서 진행해요.</p>
             <button type="button" class="btn sm" id="btnGuideGoOnb">✦ 시작하기 홈 열기</button>
           </div>
           <div class="guide-card">
@@ -1755,7 +1884,7 @@
         <button type="button" class="btn sm" id="btnTokReveal" aria-pressed="false">원문 보기</button>
         <button type="button" class="btn sm primary" id="btnTokCopy">토큰 복사</button>
       </div>
-    `, () => { closeModal(); });
+    `, () => { closeModal(); }, false, null, { submitBusyLabel: '' });
     const subBtn = document.getElementById('btnSubmitModal');
     if (subBtn) subBtn.textContent = '확인';
     let revealed = false;
@@ -1929,44 +2058,43 @@
     if (!username || !password) return;
 
     if (errBox) errBox.hidden = true;
-    if (btn) { btn.disabled = true; btn.textContent = '로그인 중...'; }
-    try {
-      const res = await fetch(`${API_BASE}/api/auth/login`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        let msg = data.error || `로그인 실패 (HTTP ${res.status})`;
-        if (res.status === 401) msg = '아이디 또는 비밀번호가 올바르지 않습니다.';
-        else if (res.status === 429) msg = '로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요.';
+    await runWithSubmitGuard(btn, async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/auth/login`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          let msg = data.error || `로그인 실패 (HTTP ${res.status})`;
+          if (res.status === 401) msg = '아이디 또는 비밀번호가 올바르지 않습니다.';
+          else if (res.status === 429) msg = '로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요.';
+          if (errBox) {
+            errBox.textContent = msg;
+            errBox.hidden = false;
+          }
+          if (pInp) { pInp.setAttribute('aria-invalid', 'true'); pInp.setAttribute('aria-describedby', 'authErrorBox'); }
+          return;
+        }
+        if (pInp) { pInp.value = ''; pInp.removeAttribute('aria-invalid'); pInp.removeAttribute('aria-describedby'); }
+        if (uInp) { uInp.removeAttribute('aria-invalid'); uInp.removeAttribute('aria-describedby'); }
+        await checkAuth();
+        if (state.auth.authenticated || state.auth.auth_mode === 'none') {
+          hideAuthOverlay();
+          updateAuthUi();
+          await refreshAll();
+          connectSse();
+          await applyPendingEnroll();
+        }
+      } catch (err) {
         if (errBox) {
-          errBox.textContent = msg;
+          errBox.textContent = `서버 연결 오류: ${err.message}`;
           errBox.hidden = false;
         }
-        if (pInp) { pInp.setAttribute('aria-invalid', 'true'); pInp.setAttribute('aria-describedby', 'authErrorBox'); }
-        return;
       }
-      if (pInp) { pInp.value = ''; pInp.removeAttribute('aria-invalid'); pInp.removeAttribute('aria-describedby'); }
-      if (uInp) { uInp.removeAttribute('aria-invalid'); uInp.removeAttribute('aria-describedby'); }
-      await checkAuth();
-      if (state.auth.authenticated || state.auth.auth_mode === 'none') {
-        hideAuthOverlay();
-        updateAuthUi();
-        await refreshAll();
-        connectSse();
-        await applyPendingEnroll();
-      }
-    } catch (err) {
-      if (errBox) {
-        errBox.textContent = `서버 연결 오류: ${err.message}`;
-        errBox.hidden = false;
-      }
-    } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '로그인'; }
-    }
+    }, { busyLabel: '로그인 중…' });
   }
 
   async function recheckCloudflareAuth() {
@@ -2388,12 +2516,12 @@
     return /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code) ? code : null;
   }
 
-  async function accessCall(method, url, body) {
+  async function accessCall(method, url, body, extraHeaders) {
     try {
       const res = await fetch(`${API_BASE}${url}`, {
         method,
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(extraHeaders || {}) },
         body: body === undefined ? undefined : JSON.stringify(body)
       });
       const text = await res.text();
@@ -2445,8 +2573,7 @@
       return;
     }
     showPairError('');
-    if (btn) { btn.disabled = true; btn.textContent = '확인 중...'; }
-    try {
+    await runWithSubmitGuard(btn, async () => {
       const r = await accessExchange(code, lab ? lab.value : '');
       if (!r.ok) {
         showPairError(accessErrorMessage(r, '페어링 로그인에 실패했습니다.'));
@@ -2463,9 +2590,7 @@
       } else {
         showPairError('로그인 세션을 확인하지 못했습니다. 다시 시도하세요.');
       }
-    } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '코드로 로그인'; }
-    }
+    }, { busyLabel: '확인 중…' });
   }
 
   // 부팅 시 #pair= 코드가 있을 때만 교환 호출 (없으면 /api/access/* 는 절대 호출하지 않음)
@@ -2555,16 +2680,18 @@
     const lab = document.getElementById('accPairLabelInput');
     const err = document.getElementById('accPairError');
     if (err) { err.hidden = true; err.textContent = ''; }
-    if (btn) btn.disabled = true;
-    try {
+    const pairKey = (btn && btn.dataset && btn.dataset.idemKey) || currentModalIdempotencyKey();
+    if (btn && btn.dataset) btn.dataset.idemKey = pairKey;
+    await runWithSubmitGuard(btn, async () => {
       const label = lab ? lab.value.trim() : '';
-      const r = await accessCall('POST', '/api/access/pair', label ? { label } : {});
+      const r = await accessCall('POST', '/api/access/pair', label ? { label } : {}, idempotencyHeaders(pairKey));
       if (!r.ok || !r.data.code) {
         const msg = accessErrorMessage(r, '페어링 코드를 발급하지 못했습니다.');
         if (err) { err.textContent = msg; err.hidden = false; }
         accessLive(msg);
         return;
       }
+      if (btn && btn.dataset) btn.dataset.idemKey = makeIdempotencyKey();
       const ttl = Number(r.data.ttl_sec) > 0 ? Number(r.data.ttl_sec) : 600;
       const expMs = accTimeMs(r.data.expires_at) || (Date.now() + ttl * 1000);
       const code = normalizePairCode(r.data.code);
@@ -2576,9 +2703,7 @@
       };
       renderAccessPair();
       accessLive('1회용 QR과 코드가 발급되었습니다. 10분 안에 사용하세요.');
-    } finally {
-      if (btn) btn.disabled = false;
-    }
+    }, { busyLabel: '발급하는 중…' });
   }
 
   function renderAccessCreds() {

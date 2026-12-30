@@ -409,7 +409,11 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
   display:flex;flex-direction:column;overflow:hidden;position:relative;
 }
 .main-scroll{flex:1;min-height:0;overflow-y:auto;padding:14px 16px 24px;display:flex;flex-direction:column;gap:12px}
-#mainView > *{flex-shrink:0}
+#mainView > *,
+.mob-sheet-body > *,
+.mob-drawer-body > *,
+.insp-body > *,
+.modal-body > *{flex-shrink:0}
 
 /* 우측 고정 인스펙터 (410px, 둥근 순백 면, 오버레이 절대 금지!) */
 .inspector{
@@ -645,18 +649,19 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 .task-card .tc-actions.w2-blocked-acts{display:grid;grid-template-columns:1fr 1fr;gap:5px;width:100%}
 .task-card .tc-actions.w2-blocked-acts>button{width:100%;justify-content:center;text-align:center}
 .kanban-cols{display:grid;grid-template-columns:repeat(4,minmax(220px,1fr));gap:10px;align-items:start}
-.kanban-col{background:var(--card-bg);border:1px solid var(--border);border-radius:var(--r-card);padding:9px;display:flex;flex-direction:column;gap:8px}
+.kanban-col{background:var(--surface-3);border:0;border-radius:var(--r-card);padding:9px;display:flex;flex-direction:column;gap:8px}
+.kanban-col-body{display:flex;flex-direction:column;gap:8px}
 .kanban-col-head{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0;font-weight:700;font-size:12px;padding:2px 4px}
 .kanban-col-head > span:first-child{min-width:0;flex:1;overflow:hidden}
 .kanban-col-head > span:first-child > span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .task-card{
-  background:var(--card-inner);border:1px solid var(--border);border-radius:var(--r-card);
+  background:var(--klic-panel);border:1px solid var(--border);border-radius:var(--r-card);
   padding:9px 10px;display:flex;flex-direction:column;gap:6px;cursor:pointer;
   overflow:hidden;min-width:0;
   transition:border-color .12s,transform .1s;box-shadow:var(--shadow-sm);
 }
 .task-card:hover{border-color:var(--border-2);transform:translateY(-1px)}
-.task-card.selected{border-color:var(--border-2);box-shadow:var(--shadow-md);background:var(--surface-2)}
+.task-card.selected{border-color:var(--klic-accent);box-shadow:var(--shadow-md);background:var(--klic-selected)}
 .task-card .tc-top{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;font:600 10.5px var(--mono);color:var(--soft);min-width:0}
 .task-card .tc-area{font:600 10.5px var(--mono);color:var(--cyan)}
 .task-card .tc-title{font-weight:700;font-size:12px;line-height:1.35;overflow-wrap:anywhere}
@@ -1949,6 +1954,12 @@ tr:hover td{background:var(--surface-2)}
   background:var(--surface);color:var(--text);border-color:var(--border-2);
 }
 :root[data-theme="dark"] .baalda-col.deny.has-viol{background:var(--red-bg);border-color:var(--red-bd)}
+:root[data-theme="dark"] .kanban-col{background:var(--card-inner);border:0}
+:root[data-theme="dark"] .kanban-col.wip-exceeded{border:1px solid var(--amber-bd)}
+:root[data-theme="dark"] .kanban-col.drop-over{border:2px dashed var(--klic-accent);background:var(--klic-selected)}
+:root[data-theme="dark"] .task-card{background:var(--surface-2)}
+:root[data-theme="dark"] .task-card.is-checked{border-color:var(--cyan);background:var(--cyan-bg)}
+:root[data-theme="dark"] .task-card.selected{background:var(--klic-selected);border-color:var(--klic-accent)}
 :root[data-theme="dark"] .wbs-row.ms-row{background:var(--surface-2)}
 :root[data-theme="dark"] .cal-cell.other-month{background:var(--surface-2)}
 :root[data-theme="dark"] .inf-rail-sec-spacer{background:rgba(255,255,255,.04)}
@@ -2368,9 +2379,9 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   display:grid;place-items:center;font:700 10.5px var(--mono);
 }
 .tc-qbtn:hover{background:var(--charcoal);color:var(--charcoal-text)}
-.kanban-col{transition:border-color .14s,background .14s}
+.kanban-col{transition:border-color .14s}
 .kanban-col.drop-over{border:2px dashed var(--cyan);background:var(--cyan-bg)}
-.kanban-col.wip-exceeded{border-color:var(--amber-bd)}
+.kanban-col.wip-exceeded{border:1px solid var(--amber-bd)}
 .kanban-col.collapsed-col{
   min-width:40px;max-width:44px;flex:0 0 42px;padding:8px 4px;align-items:center;cursor:pointer;
 }
@@ -7542,7 +7553,6 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     obRole: (() => { try { return localStorage.getItem('pt.onboarding.role') || 'solo'; } catch { return 'solo'; } })(),
     obExpandedStep: null,
     obStepGuideOpen: null,
-    obTplCat: '인기',
     obDraftText: '',
     healthSnap: null,
     pendingEnroll: null,
@@ -7624,6 +7634,11 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  function isImeComposing(e) {
+    if (!e) return false;
+    return Boolean(e.isComposing || e.keyCode === 229 || e.which === 229);
   }
 
   const REF_KIND_ALIASES = Object.freeze({
@@ -12481,6 +12496,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
 
     // 키보드 접근성 (포커스 시 +/-/0/F/1/방향키)
     viewport.addEventListener('keydown', e => {
+      if (isImeComposing(e)) return;
       const vw = viewport.clientWidth, vh = viewport.clientHeight;
       if (e.key === '+' || e.key === '=') { e.preventDefault(); e.stopPropagation(); zoomAt(viewState.scale * 1.25, vw / 2, vh / 2, true); }
       else if (e.key === '-' || e.key === '_') { e.preventDefault(); e.stopPropagation(); zoomAt(viewState.scale / 1.25, vw / 2, vh / 2, true); }
@@ -12513,10 +12529,187 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     });
   }
 
+  let _focusRestoreDepth = 0;
+
+  function isFocusableVisibleForRestore(el) {
+    if (!el || !el.isConnected || el.disabled || el.hidden) return false;
+    if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.closest && el.closest('[hidden]')) return false;
+    if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return false;
+    return typeof el.focus === 'function';
+  }
+
+  function captureFocusSnapshot(root) {
+    if (!root || typeof document === 'undefined') return null;
+    if (typeof isAnyModalOrOverlayOpen === 'function' && isAnyModalOrOverlayOpen()) return null;
+    const ae = document.activeElement;
+    if (!ae || ae === document.body || ae === document.documentElement) return null;
+    if (typeof root.contains !== 'function' || !root.contains(ae)) return null;
+
+    const getAttr = (node, name) => (node && node.getAttribute ? (node.getAttribute(name) || '') : '');
+    const rowCandidates = [
+      { sel: '[data-inbox-key]', keyAttr: 'data-inbox-key' },
+      { sel: '[data-hm-key]', keyAttr: 'data-hm-key' },
+      { sel: '.hm-inbox-item', keyAttr: 'data-hm-key' },
+      { sel: '[data-room-thread]', keyAttr: 'data-room-thread' },
+      { sel: '[data-wbs-row]', keyAttr: 'data-id' },
+      { sel: '[data-task-id]', keyAttr: 'data-task-id' }
+    ];
+    let rowSelector = '';
+    let rowKey = '';
+    let rowKeyAttr = '';
+    let rowIndex = -1;
+    for (const cand of rowCandidates) {
+      const row = ae.closest ? ae.closest(cand.sel) : null;
+      if (row && root.contains(row)) {
+        const rows = Array.from(root.querySelectorAll(cand.sel)).filter(r => !r.hidden);
+        const idx = rows.indexOf(row);
+        if (idx >= 0) {
+          rowSelector = cand.sel;
+          rowKeyAttr = cand.keyAttr;
+          rowKey = getAttr(row, cand.keyAttr) || getAttr(row, 'data-inbox-key') || getAttr(row, 'data-hm-key');
+          rowIndex = idx;
+          break;
+        }
+      }
+    }
+
+    const actAttr = ae.hasAttribute && ae.hasAttribute('data-action')
+      ? 'data-action'
+      : (ae.hasAttribute && ae.hasAttribute('data-hm-act') ? 'data-hm-act' : '');
+    const actVal = actAttr ? getAttr(ae, actAttr) : '';
+
+    let selection = null;
+    const tag = String(ae.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA') {
+      try {
+        if (typeof ae.selectionStart === 'number' && typeof ae.selectionEnd === 'number') {
+          selection = {
+            start: ae.selectionStart,
+            end: ae.selectionEnd,
+            direction: ae.selectionDirection || 'none'
+          };
+        }
+      } catch {}
+    }
+
+    return {
+      tag,
+      type: tag === 'INPUT' ? String(ae.type || '').toLowerCase() : '',
+      id: ae.id || '',
+      ref: getAttr(ae, 'data-ref'),
+      actAttr,
+      actVal,
+      inboxKey: getAttr(ae, 'data-inbox-key'),
+      hmKey: getAttr(ae, 'data-hm-key'),
+      taskId: getAttr(ae, 'data-task-id'),
+      cirPick: getAttr(ae, 'data-cir-pick'),
+      roomThread: getAttr(ae, 'data-room-thread'),
+      wbsRow: getAttr(ae, 'data-wbs-row'),
+      dataId: getAttr(ae, 'data-id'),
+      testid: getAttr(ae, 'data-testid'),
+      ariaLabel: getAttr(ae, 'aria-label'),
+      thMode: getAttr(ae, 'data-thmode'),
+      rowSelector,
+      rowKeyAttr,
+      rowKey,
+      rowIndex,
+      selection
+    };
+  }
+
+  function restoreFocusSnapshot(root, snap) {
+    if (!root || !snap || typeof document === 'undefined') return;
+    if (typeof isAnyModalOrOverlayOpen === 'function' && isAnyModalOrOverlayOpen()) return;
+    const curAe = document.activeElement;
+    if (curAe && curAe !== document.body && curAe !== document.documentElement && !root.contains(curAe)) {
+      return;
+    }
+
+    const pick = sel => {
+      if (!sel) return null;
+      let hit = null;
+      try { hit = root.querySelector(sel); } catch { return null; }
+      return isFocusableVisibleForRestore(hit) ? hit : null;
+    };
+
+    const actPart = (snap.actAttr && snap.actVal) ? `[${snap.actAttr}="${cssEsc(snap.actVal)}"]` : '';
+    let target = null;
+
+    if (snap.id) target = pick(`#${cssEsc(snap.id)}`);
+    if (!target && snap.thMode) target = pick(`[data-thmode="${cssEsc(snap.thMode)}"]`);
+    if (!target && snap.rowKey && snap.rowKeyAttr) {
+      const rowScope = `[${snap.rowKeyAttr}="${cssEsc(snap.rowKey)}"]`;
+      if (snap.ref) target = pick(`${rowScope} [data-ref="${cssEsc(snap.ref)}"]`);
+      if (!target && actPart) target = pick(`${rowScope} ${actPart}`);
+      if (!target && snap.ariaLabel) target = pick(`${rowScope} ${snap.tag.toLowerCase()}[aria-label="${cssEsc(snap.ariaLabel)}"]`);
+      if (!target) target = pick(rowScope);
+    }
+    if (!target && snap.ref && actPart) target = pick(`[data-ref="${cssEsc(snap.ref)}"]${actPart}`);
+    if (!target && snap.inboxKey && actPart) target = pick(`[data-inbox-key="${cssEsc(snap.inboxKey)}"]${actPart}`);
+    if (!target && snap.hmKey && actPart) target = pick(`[data-hm-key="${cssEsc(snap.hmKey)}"]${actPart}`);
+    if (!target && snap.taskId && actPart) target = pick(`[data-task-id="${cssEsc(snap.taskId)}"]${actPart}`);
+    if (!target && snap.taskId && snap.cirPick) target = pick(`[data-task-id="${cssEsc(snap.taskId)}"][data-cir-pick="${cssEsc(snap.cirPick)}"]`);
+    if (!target && snap.taskId && snap.ref) target = pick(`[data-task-id="${cssEsc(snap.taskId)}"][data-ref="${cssEsc(snap.ref)}"]`);
+    if (!target && snap.wbsRow && snap.dataId) target = pick(`[data-wbs-row="${cssEsc(snap.wbsRow)}"][data-id="${cssEsc(snap.dataId)}"]`);
+    if (!target && snap.roomThread) target = pick(`[data-room-thread="${cssEsc(snap.roomThread)}"]`);
+    if (!target && snap.ref) target = pick(`[data-ref="${cssEsc(snap.ref)}"]`);
+    if (!target && snap.taskId) target = pick(`[data-task-id="${cssEsc(snap.taskId)}"]`);
+    if (!target && snap.testid) target = pick(`[data-testid="${cssEsc(snap.testid)}"]`);
+    if (!target && snap.ariaLabel) target = pick(`${snap.tag.toLowerCase()}[aria-label="${cssEsc(snap.ariaLabel)}"]`);
+
+    if (!target && snap.rowSelector && snap.rowIndex >= 0) {
+      let rows = [];
+      try { rows = Array.from(root.querySelectorAll(snap.rowSelector)).filter(r => !r.hidden); } catch { rows = []; }
+      if (rows.length > 0) {
+        const fallbackRow = rows[Math.min(snap.rowIndex, rows.length - 1)];
+        if (actPart) {
+          try {
+            const actBtn = fallbackRow.querySelector(actPart);
+            if (isFocusableVisibleForRestore(actBtn)) target = actBtn;
+          } catch {}
+        }
+        if (!target) {
+          const firstCtrl = fallbackRow.querySelector('button:not([disabled]):not([hidden]), a[href], input:not([disabled]):not([hidden]), select:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"])');
+          if (isFocusableVisibleForRestore(firstCtrl)) target = firstCtrl;
+        }
+        if (!target && isFocusableVisibleForRestore(fallbackRow)) target = fallbackRow;
+      }
+    }
+
+    if (!target) return;
+    try { target.focus({ preventScroll: true }); }
+    catch { try { target.focus(); } catch {} }
+
+    if (
+      snap.selection
+      && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
+      && String(target.tagName).toUpperCase() === snap.tag
+      && (snap.tag !== 'INPUT' || String(target.type || '').toLowerCase() === snap.type)
+      && typeof target.setSelectionRange === 'function'
+    ) {
+      try {
+        const len = String(target.value || '').length;
+        const s = Math.min(Math.max(0, snap.selection.start), len);
+        const e = Math.min(Math.max(0, snap.selection.end), len);
+        target.setSelectionRange(s, e, snap.selection.direction || 'none');
+      } catch {}
+    }
+  }
+
   function renderPreservingScroll(el, renderFn, opts = {}) {
     if (!el || typeof renderFn !== 'function') return;
+    const isOuter = _focusRestoreDepth === 0;
     const prevY = el.scrollTop;
-    renderFn();
+    const focusSnap = (isOuter && !opts.skipFocusRestore && !opts.resetTop)
+      ? captureFocusSnapshot(el)
+      : null;
+    _focusRestoreDepth += 1;
+    try {
+      renderFn();
+    } finally {
+      _focusRestoreDepth = Math.max(0, _focusRestoreDepth - 1);
+    }
     if (opts.resetTop) {
       el.scrollTop = 0;
     } else if (typeof opts.restoreY === 'number') {
@@ -12524,6 +12717,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     } else {
       el.scrollTop = prevY;
     }
+    if (focusSnap) restoreFocusSnapshot(el, focusSnap);
   }
 
   function renderMainView() {
@@ -12532,21 +12726,31 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     const el = document.getElementById('mainView');
     const prevY = el ? el.scrollTop : 0;
     const curTab = state.tab;
-    // MOB3-R06..R09: 현재 뷰 마킹 (모바일 전용 밀도 CSS 스코핑 · 데스크톱 무영향)
-    if (el) el.dataset.view = curTab;
-    if (curTab === 'portfolio') renderPortfolioView(el);
-    else if (curTab === 'wbs') renderWbsView(el);
-    else if (curTab === 'tasks') renderTasksView(el);
-    else if (curTab === 'areas') renderAreasView(el);
-    else if (curTab === 'inflight') renderInflightView(el);
-    else if (curTab === 'threads') renderThreadsView(el);
-    else if (curTab === 'devices') renderDevicesView(el);
-    renderMobActiveFilterBanner(el);
-    if (el) {
-      if (state._lastScrollTab === curTab) el.scrollTop = prevY;
-      else el.scrollTop = 0;
+    const sameTab = state._lastScrollTab === curTab;
+    const focusSnap = (el && sameTab) ? captureFocusSnapshot(el) : null;
+    _focusRestoreDepth += 1;
+    try {
+      // MOB3-R06..R09: 현재 뷰 마킹 (모바일 전용 밀도 CSS 스코핑 · 데스크톱 무영향)
+      if (el) el.dataset.view = curTab;
+      if (curTab === 'portfolio') renderPortfolioView(el);
+      else if (curTab === 'wbs') renderWbsView(el);
+      else if (curTab === 'tasks') renderTasksView(el);
+      else if (curTab === 'areas') renderAreasView(el);
+      else if (curTab === 'inflight') renderInflightView(el);
+      else if (curTab === 'threads') renderThreadsView(el);
+      else if (curTab === 'devices') renderDevicesView(el);
+      renderMobActiveFilterBanner(el);
+      if (el) {
+        if (sameTab) el.scrollTop = prevY;
+        else el.scrollTop = 0;
+      }
+      state._lastScrollTab = curTab;
+    } finally {
+      _focusRestoreDepth = Math.max(0, _focusRestoreDepth - 1);
     }
-    state._lastScrollTab = curTab;
+    if (el && focusSnap && _focusRestoreDepth === 0) {
+      restoreFocusSnapshot(el, focusSnap);
+    }
   }
   // =========================================================
   // V024-HOME-STATUS: 순수 홈 모델 계산기 (DOM·state 비의존)
@@ -14759,7 +14963,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
   }
 
   // =========================================================
-  // 온보딩 홈 (Get Started: 역할 위저드 · 준비 상태 · 5단계 체크리스트 · 한 줄 초안 · 6종 템플릿)
+  // 온보딩 홈 (Get Started: 역할 위저드 · 준비 상태 · 5단계 체크리스트 · 한 줄 초안)
   // =========================================================
   const ONBOARDING_ROLES = {
     solo: {
@@ -14787,136 +14991,6 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     { id: 'feat', label: '신규 기능', text: '웹 대시보드에 주간 진척률 요약 카드와 단위 테스트를 추가해줘' },
     { id: 'sec', label: '보안 검토', text: '결제 API 웹훅 서명 검증 및 P0 보안 감사를 수행하고 승인 스레드를 열어줘' },
     { id: 'deploy', label: '배포 자동화', text: '릴리즈 파이프라인 자동 빌드 및 배포 전 헬스체크 스크립트를 점검해줘' }
-  ];
-
-  const ONBOARDING_TEMPLATES = [
-    {
-      id: 'multi-agent-parallel',
-      cat: '멀티 에이전트',
-      popular: true,
-      tone: 'indigo',
-      icon: icoSvg('bolt'),
-      title: '멀티 에이전트 병렬 개발',
-      desc: '충돌 없이 코어·웹·테스트 3개 영역을 분리하고 병렬 스프린트 마일스톤과 초기 과제를 구성합니다.',
-      meta: '영역 3 · 과제 3',
-      prompt: 'peers-team MCP로 team_overview와 next_task를 조회하고, core·web·tests 영역 경계 안에서 충돌 없이 과제를 claim_task 후 진행해줘.',
-      areas: [
-        { name: 'core', scope_globs: ['src/core/**', 'crates/**'] },
-        { name: 'web', scope_globs: ['web/**', 'frontend/**'] },
-        { name: 'tests', scope_globs: ['tests/**', 'scripts/**'] },
-      ],
-      milestone: { title: 'S1 멀티 에이전트 병렬 스프린트', goal_criteria: '영역별 독립 작업 후 통합 테스트 100% 통과' },
-      tasks: [
-        { title: '핵심 도메인 모델 및 API 인터페이스 확정', area: 'core', priority: 'P0' },
-        { title: '관제 UI 및 상태 동기화 화면 구현', area: 'web', priority: 'P1' },
-        { title: '자동 회귀 검증 및 E2E 게이트 구성', area: 'tests', priority: 'P1' },
-      ],
-    },
-    {
-      id: 'fullstack-api-web',
-      cat: '제품 개발',
-      popular: true,
-      tone: 'emerald',
-      icon: icoSvg('layers'),
-      title: '풀스택 웹 · API 팀',
-      desc: '백엔드 API와 프론트엔드 화면, 문서를 명확히 분리해 스키마 변경 시 승인 흐름을 유지합니다.',
-      meta: '영역 3 · 과제 3',
-      prompt: 'peers-team에서 api·frontend·docs 영역을 확인하고, API 계약 변경이 필요하면 open_decision으로 ADR을 먼저 연 뒤 구현해줘.',
-      areas: [
-        { name: 'api', scope_globs: ['server/**', 'api/**'] },
-        { name: 'frontend', scope_globs: ['app/**', 'web/**'] },
-        { name: 'docs', scope_globs: ['docs/**', 'README*.md'] },
-      ],
-      milestone: { title: 'v1.0 MVP 출시 준비', goal_criteria: '핵심 사용자 여정 E2E 검증 및 문서화 완료' },
-      tasks: [
-        { title: 'API 엔드포인트 계약 및 인증 미들웨어 검증', area: 'api', priority: 'P0' },
-        { title: '반응형 대시보드 및 다크모드 검수', area: 'frontend', priority: 'P1' },
-        { title: '설치·운영 가이드 및 API 레퍼런스 정리', area: 'docs', priority: 'P2' },
-      ],
-    },
-    {
-      id: 'pr-release-pipeline',
-      cat: '릴리즈 · QA',
-      popular: true,
-      tone: 'cyan',
-      icon: icoSvg('check'),
-      title: 'PR 검증 · 릴리즈 파이프라인',
-      desc: '이종 모델 독립 검증, 회귀 테스트, 릴리즈 체크리스트를 한 흐름으로 묶어 안전한 배포를 관리합니다.',
-      meta: '영역 2 · 과제 3',
-      prompt: 'peers-team의 ci·release 영역 과제를 받아 테스트 실행 결과를 submit_evidence로 첨부하고 배포 전 체크리스트를 검증해줘.',
-      areas: [
-        { name: 'ci', scope_globs: ['.github/**', 'scripts/**'] },
-        { name: 'release', scope_globs: ['deploy/**', 'CHANGELOG.md'] },
-      ],
-      milestone: { title: '무중단 릴리즈 파이프라인 v1', goal_criteria: 'CI 자동 빌드 + 스모크 테스트 통과 후 배포' },
-      tasks: [
-        { title: 'PR 영역 경계 체크 및 회귀 테스트 게이트 활성화', area: 'ci', priority: 'P1' },
-        { title: '릴리즈 바이너리 패키징 및 체크섬 검증', area: 'release', priority: 'P0' },
-        { title: '배포 후 라이브 헬스체크 및 롤백 리허설', area: 'release', priority: 'P1' },
-      ],
-    },
-    {
-      id: 'infra-security-audit',
-      cat: '인프라 · 보안',
-      popular: true,
-      tone: 'amber',
-      icon: icoSvg('shield'),
-      title: '인프라 · 보안 · E2EE 점검',
-      desc: '인증·권한·시크릿 노출·백업 복구처럼 승인 필수 경계가 필요한 운영 점검 세트를 만듭니다.',
-      meta: '영역 2 · 과제 3',
-      prompt: 'peers-team에서 security·infra 영역의 P0 보안 점검을 수행하고, 승인 필수 변경 전 반드시 open_decision으로 사람 승인을 요청해줘.',
-      areas: [
-        { name: 'infra', scope_globs: ['deploy/**', 'infra/**'] },
-        { name: 'security', scope_globs: ['security/**', 'auth/**'] },
-      ],
-      milestone: { title: '운영 보안 하드닝 점검', goal_criteria: '인증·권한·시크릿 감사 0건 및 백업 복구 확인' },
-      tasks: [
-        { title: '외부 노출 엔드포인트 인증 및 접근 제어(Access) 점검', area: 'security', priority: 'P0' },
-        { title: 'DB 자동 백업 및 복구 시나리오 리허설', area: 'infra', priority: 'P0' },
-        { title: '원격 리포터 E2EE 릴레이 연결 상태 모니터링', area: 'infra', priority: 'P1' },
-      ],
-    },
-    {
-      id: 'oss-triage',
-      cat: '제품 개발',
-      popular: true,
-      tone: 'violet',
-      icon: icoSvg('flag'),
-      title: '오픈소스 이슈 · PR 트리아지',
-      desc: '외부 기여 이슈 분류, 재현 확인, 체인지로그 및 릴리즈 노트 초안 작성 워크플로우를 세팅합니다.',
-      meta: '영역 2 · 과제 2',
-      prompt: 'peers-team에서 triage·docs 영역 과제를 확인하고, 재현 가능한 이슈 우선순위와 릴리즈 노트 초안을 정리해 submit_evidence로 보고해줘.',
-      areas: [
-        { name: 'triage', scope_globs: ['.github/**', 'TODO.md'] },
-        { name: 'docs', scope_globs: ['docs/**', 'README*.md'] },
-      ],
-      milestone: { title: '주간 이슈 · PR 트리아지', goal_criteria: '신규 이슈 라벨 분류 및 주요 버그 우선순위 확정' },
-      tasks: [
-        { title: '신규 버그 리포트 재현 확인 및 영역 배정', area: 'triage', priority: 'P1' },
-        { title: '병합된 PR 기준 릴리즈 노트 초안 정리', area: 'docs', priority: 'P2' },
-      ],
-    },
-    {
-      id: 'solo-saas-sprint',
-      cat: '멀티 에이전트',
-      popular: true,
-      tone: 'red',
-      icon: icoSvg('rocket'),
-      title: '1인 SaaS 주간 스프린트',
-      desc: '기획·구현·출시 검증을 1주 단위 마일스톤으로 압축해 여러 AI 코딩 에이전트에게 분배합니다.',
-      meta: '영역 2 · 과제 3',
-      prompt: 'peers-team에서 product·ops 영역 주간 스프린트 과제를 순서대로 claim_task하고, 완료마다 heartbeat와 증빙을 기록해줘.',
-      areas: [
-        { name: 'product', scope_globs: ['src/**', 'web/**'] },
-        { name: 'ops', scope_globs: ['deploy/**', 'scripts/**'] },
-      ],
-      milestone: { title: '주간 핵심 기능 출시', goal_criteria: '핵심 기능 1건 배포 + 실사용 피드백 수집' },
-      tasks: [
-        { title: '이번 주 핵심 사용자 기능 스펙 확정 및 분해', area: 'product', priority: 'P1' },
-        { title: '핵심 기능 구현 및 브라우저 UI 검수', area: 'product', priority: 'P1' },
-        { title: '프로덕션 배포 및 에러 로그 0건 확인', area: 'ops', priority: 'P0' },
-      ],
-    },
   ];
 
   function computeOnboardingModel() {
@@ -14973,7 +15047,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         title: '첫 마일스톤 · 과제 생성',
         done: totalTasks > 0,
         subDone: `마일스톤 ${totalMs}개 · 과제 ${totalTasks}건 운영 중`,
-        subTodo: '우측 초안 입력창이나 템플릿으로 첫 에이전트 과제를 만들어 보세요',
+        subTodo: '우측 초안 입력창에서 첫 할일을 한 줄로 바로 만들어 보세요',
         whyGuide: '과제를 등록하면 에이전트가 next_task로 즉시 수임하고 Lease(작업 임대)와 증빙(Evidence)으로 진행 상태를 투명하게 남깁니다.',
         cta: '새 과제 만들기',
         secLabel: '할일 보드 열기',
@@ -15045,89 +15119,6 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     renderMainView();
   }
 
-  async function applyOnboardingTemplate(tpl) {
-    let pid = activeProjectIdFallback();
-    if (!pid && (state.projects || []).length) pid = state.projects[0].project_id;
-    if (!pid) {
-      toast('먼저 1단계에서 프로젝트를 1개 이상 등록해 주세요.', 'warn');
-      openProjectModal(null);
-      return;
-    }
-    const proj = (state.projects || []).find(p => p.project_id === pid);
-    const projName = proj ? proj.name : pid;
-
-    openModal(`템플릿 적용 — ${tpl.title}`, `
-      <div style="display:flex;flex-direction:column;gap:10px">
-        <p style="margin:0;font-size:12.5px;color:var(--soft)">
-          <b>${esc(projName)}</b> 프로젝트에 아래 영역·마일스톤·초기 과제 세트를 생성합니다. 이미 같은 이름의 영역이 있으면 기존 영역을 재사용합니다.
-        </p>
-        <div class="insp-box" style="display:flex;flex-direction:column;gap:8px">
-          <div class="mono muted" style="font-size:10.5px;font-weight:700">생성 예정 영역 (${tpl.areas.length}개)</div>
-          <div class="ob-chips-wrap">
-            ${tpl.areas.map(a => `<span class="ob-chip">${esc(a.name)} · <code>${esc(a.scope_globs.join(', '))}</code></span>`).join('')}
-          </div>
-          <div class="mono muted" style="font-size:10.5px;font-weight:700;margin-top:4px">생성 예정 마일스톤</div>
-          <div><b>◆ ${esc(tpl.milestone.title)}</b> <span class="soft" style="font-size:11.5px">— ${esc(tpl.milestone.goal_criteria)}</span></div>
-          <div class="mono muted" style="font-size:10.5px;font-weight:700;margin-top:4px">생성 예정 초기 과제 (${tpl.tasks.length}건)</div>
-          <div style="display:flex;flex-direction:column;gap:4px">
-            ${tpl.tasks.map(t => `<div style="font-size:12px">• <span class="badge ${t.priority === 'P0' ? 'danger' : ''}">${esc(t.priority)}</span> <b>[${esc(t.area)}]</b> ${esc(t.title)}</div>`).join('')}
-          </div>
-        </div>
-      </div>
-    `, async () => {
-      const existingAreas = (state.areas || []).filter(a => !a.project_id || a.project_id === pid);
-      const areaIdByName = {};
-      existingAreas.forEach(a => { if (a.name) areaIdByName[String(a.name).toLowerCase()] = a.area_id; });
-
-      for (const a of tpl.areas) {
-        const key = a.name.toLowerCase();
-        if (!areaIdByName[key]) {
-          const created = await api('/api/areas', {
-            method: 'POST',
-            body: JSON.stringify({ project_id: pid, name: a.name, scope_globs: a.scope_globs }),
-          });
-          if (created && created.area_id) areaIdByName[key] = created.area_id;
-        }
-      }
-
-      const now = Date.now();
-      const createdMs = await api('/api/milestones', {
-        method: 'POST',
-        body: JSON.stringify({
-          project_id: pid,
-          title: tpl.milestone.title,
-          start_at: now,
-          due_at: now + 7 * 86400000,
-          goal_criteria: tpl.milestone.goal_criteria,
-        }),
-      });
-      const msId = createdMs?.milestone_id || null;
-
-      for (const t of tpl.tasks) {
-        const aid = areaIdByName[t.area.toLowerCase()] || Object.values(areaIdByName)[0] || '';
-        await api('/api/tasks', {
-          method: 'POST',
-          body: JSON.stringify({
-            project_id: pid,
-            area_id: aid,
-            milestone_id: msId,
-            title: t.title,
-            priority: t.priority,
-            start_at: now,
-            due_at: now + 5 * 86400000,
-          }),
-        });
-      }
-
-      closeModal();
-      toast(`"${tpl.title}" 템플릿이 적용되었습니다.`, 'ok');
-      state.onboardingOpen = false;
-      state.projectId = pid;
-      await refreshAll();
-      await switchTab('tasks');
-    });
-  }
-
   function buildReadinessPillsHtml() {
     const hs = state.healthSnap;
     const engTxt = hs ? (hs.ok ? `엔진 ${hs.engine || 'rust'}${hs.version ? ` v${hs.version}` : ''} (${hs.latencyMs}ms)` : `API 확인 필요`) : '엔진 확인 중...';
@@ -15160,13 +15151,8 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     if (state.obExpandedStep === undefined || state.obExpandedStep === null) {
       state.obExpandedStep = model.firstTodoIdx >= 0 ? model.steps[model.firstTodoIdx].id : model.steps[0].id;
     }
-    state.obTplCat = state.obTplCat || '인기';
     const draftVal = state.obDraftText || '';
     const draft = analyzeQuickDraft(draftVal);
-    const cats = ['인기', '멀티 에이전트', '제품 개발', '릴리즈 · QA', '인프라 · 보안'];
-    const filteredTpls = state.obTplCat === '인기'
-      ? ONBOARDING_TEMPLATES.filter(t => t.popular)
-      : ONBOARDING_TEMPLATES.filter(t => t.cat === state.obTplCat);
     const rawUser = String(state.auth?.user || '').trim();
     const displayUser = (rawUser && rawUser !== 'local') ? rawUser.split('@')[0] : '';
     const greetName = displayUser ? `, ${displayUser}` : '';
@@ -15306,37 +15292,6 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
             </div>
           </section>
         </div>
-
-        <section class="ob-tpl-sec" aria-label="워크스페이스 시작 템플릿">
-          <div class="ob-tpl-head">
-            <h3>템플릿으로 1분 시작</h3>
-            <div class="ob-tpl-tabs" role="tablist" aria-label="템플릿 카테고리">
-              ${cats.map(c => `<button type="button" class="ob-tpl-tab ${state.obTplCat === c ? 'active' : ''}" role="tab" aria-selected="${state.obTplCat === c ? 'true' : 'false'}" aria-controls="obTplPanel" data-ob-cat="${esc(c)}">${esc(c)}</button>`).join('')}
-            </div>
-          </div>
-          <div class="ob-tpl-grid" id="obTplPanel" role="tabpanel">
-            ${filteredTpls.map(t => `
-              <article class="ob-tpl-card">
-                <div class="ob-tpl-top">
-                  <span class="ob-tpl-ico ${t.tone}" aria-hidden="true">${t.icon}</span>
-                  <div class="ob-tpl-tags">
-                    <span class="badge">${esc(t.cat)}</span>
-                  </div>
-                </div>
-                <div class="ob-tpl-title">${esc(t.title)}</div>
-                <p class="ob-tpl-desc">${esc(t.desc)}</p>
-                <div class="ob-tpl-foot">
-                  <span class="ob-tpl-meta">${esc(t.meta)}</span>
-                  <div class="ob-tpl-actions">
-                    <button type="button" class="btn xs ghost" data-ob-copy-tpl="${esc(t.id)}" aria-label="${esc(t.title)} 에이전트 프롬프트 복사">프롬프트 복사</button>
-                    <button type="button" class="btn sm" data-ob-tpl="${esc(t.id)}">템플릿 사용</button>
-                  </div>
-                </div>
-              </article>
-            `).join('')}
-          </div>
-          <span class="sr-only" id="obLiveRegion" aria-live="polite"></span>
-        </section>
       </div>
     `;
 
@@ -15392,6 +15347,8 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       };
       row.addEventListener('click', pick);
       row.addEventListener('keydown', e => {
+        const ime = (typeof isImeComposing === "function") ? isImeComposing(e) : Boolean(e && (e.isComposing || e.keyCode === 229 || e.which === 229));
+        if (ime) return;
         if (e.target.closest('button')) return;
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(e); }
       });
@@ -15458,7 +15415,10 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       draftInp.focus();
     }));
 
+    let obDraftIdemKey = makeIdempotencyKey();
+    let obDraftInFlight = false;
     el.querySelector('#btnObDraftSubmit')?.addEventListener('click', async () => {
+      if (obDraftInFlight) return;
       const d = analyzeQuickDraft(draftInp ? draftInp.value : '');
       if (!d.text) {
         if (draftMsg) { draftMsg.textContent = '작업 내용을 한 줄 이상 입력해 주세요.'; draftMsg.className = 'ob-inline-msg err'; }
@@ -15471,47 +15431,37 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         return;
       }
       const btn = el.querySelector('#btnObDraftSubmit');
-      if (btn) btn.disabled = true;
-      try {
-        const title = d.text.split(/\r?\n/)[0].slice(0, 120);
-        const now = Date.now();
-        await api('/api/tasks', {
-          method: 'POST',
-          body: JSON.stringify({
-            project_id: d.proj.project_id,
-            area_id: d.area ? d.area.area_id : '',
-            milestone_id: d.milestone ? d.milestone.milestone_id : null,
-            title,
-            priority: d.priority,
-            start_at: now,
-            due_at: now + 3 * 86400000,
-          }),
-        });
-        state.obDraftText = '';
-        toast(`과제가 등록되었습니다 (${d.priority} · ${d.area ? d.area.name : '기본'})`, 'ok');
-        await refreshAll();
-        renderOnboardingHome(el);
-      } catch (err) {
-        if (draftMsg) { draftMsg.textContent = `등록 실패: ${err.message}`; draftMsg.className = 'ob-inline-msg err'; }
-      } finally {
-        if (btn) btn.disabled = false;
-      }
+      await runWithSubmitGuard(btn, async () => {
+        try {
+          const title = d.text.split(/\r?\n/)[0].slice(0, 120);
+          const now = Date.now();
+          await api('/api/tasks', {
+            method: 'POST',
+            headers: idempotencyHeaders(obDraftIdemKey),
+            body: JSON.stringify({
+              project_id: d.proj.project_id,
+              area_id: d.area ? d.area.area_id : '',
+              milestone_id: d.milestone ? d.milestone.milestone_id : null,
+              title,
+              priority: d.priority,
+              start_at: now,
+              due_at: now + 3 * 86400000,
+            }),
+          });
+          obDraftIdemKey = makeIdempotencyKey();
+          state.obDraftText = '';
+          toast(`과제가 등록되었습니다 (${d.priority} · ${d.area ? d.area.name : '기본'})`, 'ok');
+          await refreshAll();
+          renderOnboardingHome(el);
+        } catch (err) {
+          if (draftMsg) { draftMsg.textContent = `등록 실패: ${err.message}`; draftMsg.className = 'ob-inline-msg err'; }
+        }
+      }, {
+        busyLabel: '저장하는 중…',
+        isLocked: () => obDraftInFlight,
+        setLocked: v => { obDraftInFlight = v; },
+      });
     });
-
-    el.querySelectorAll('[data-ob-cat]').forEach(tab => tab.addEventListener('click', () => {
-      state.obTplCat = tab.dataset.obCat;
-      renderOnboardingHome(el);
-    }));
-    el.querySelectorAll('[data-ob-tpl]').forEach(btn => btn.addEventListener('click', () => {
-      const tpl = ONBOARDING_TEMPLATES.find(x => x.id === btn.dataset.obTpl);
-      if (tpl) applyOnboardingTemplate(tpl);
-    }));
-    const liveEl = el.querySelector('#obLiveRegion');
-    el.querySelectorAll('[data-ob-copy-tpl]').forEach(btn => btn.addEventListener('click', () => {
-      const tpl = ONBOARDING_TEMPLATES.find(x => x.id === btn.dataset.obCopyTpl);
-      if (!tpl) return;
-      copyWithFeedback(tpl.prompt, btn, liveEl, `"${tpl.title}" 에이전트 프롬프트가 복사되었습니다.`);
-    }));
   }
 
   // =========================================================
@@ -15654,7 +15604,8 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
   }
 
   // 재전송: 담당 피어 재배정(브로커 재전달) → 연결 논의 채널 웨이크 코멘트 순서의 폴백
-  async function recoverTaskResend(t) {
+  async function recoverTaskResend(t, idemKey) {
+    const key = idemKey || makeIdempotencyKey();
     const cur = (state.tasks || []).find(x => x.task_id === t.task_id) || t;
     const assignee = cur.assignee_id || t.assignee_id || '';
     const status = wsTaskStatus(cur);
@@ -15662,6 +15613,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       try {
         const res = await api(`/api/tasks/${encodeURIComponent(cur.task_id)}/assign`, {
           method: 'POST',
+          headers: idempotencyHeaders(key),
           body: JSON.stringify({ assignee_id: assignee, dispatch_broker: true, actor: 'human' })
         });
         const dispatched = Boolean(res && (res.dispatch || res.broker_msg_id));
@@ -15677,6 +15629,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       try {
         await api(`/api/threads/${encodeURIComponent(thr.thread_id)}/comments`, {
           method: 'POST',
+          headers: idempotencyHeaders(key),
           body: JSON.stringify({
             author: 'human',
             body: `@${assignee || 'agent'} [재전송] 과제 ${cur.task_id} "${cur.title}" — 중단된 지점부터 이어서 진행해 주세요.`,
@@ -15698,15 +15651,17 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
   }
 
   // 이어하기: 허용 전이에 맞춰 상태 복구(체크포인트) 후 담당 피어 재전송
-  async function recoverTaskContinue(t) {
+  async function recoverTaskContinue(t, idemKey) {
+    const key = idemKey || makeIdempotencyKey();
     const target = taskContinueTarget(t && t.status);
     if (!target) {
       toast(`현재 상태(${t.status})에서는 전이 불가 — 재전송만 실행합니다.`, 'info');
-      return recoverTaskResend(t);
+      return recoverTaskResend(t, key);
     }
     try {
       const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
         method: 'POST',
+        headers: idempotencyHeaders(key),
         body: JSON.stringify({ status: target, actor: 'human' })
       });
       toast(`${fmtHumanId(t.task_id, 'task')} → ${target} 이어하기 전이 완료 (마지막 체크포인트부터)`, 'ok', undoToastAction(r?._undoEntryId));
@@ -15714,15 +15669,15 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       toast(`이어하기 전이 실패: ${err.message}`, 'err');
       throw err;
     }
-    await recoverTaskResend(t);
+    await recoverTaskResend(t, `${key}-resend`);
   }
 
-  async function wsRetryTask(taskId) {
+  async function wsRetryTask(taskId, idemKey) {
     const t = (state.tasks || []).find(x => x.task_id === taskId);
     if (!t) { toast(`과제 ${taskId}를 찾을 수 없습니다.`, 'err'); return; }
     try {
-      if (WS_RETRYABLE_TASK_STATUSES.has(wsTaskStatus(t))) await recoverTaskContinue(t);
-      else await recoverTaskResend(t);
+      if (WS_RETRYABLE_TASK_STATUSES.has(wsTaskStatus(t))) await recoverTaskContinue(t, idemKey);
+      else await recoverTaskResend(t, idemKey);
     } catch { /* 각 복구 함수 내부에서 toast 처리 */ }
   }
 
@@ -15942,8 +15897,11 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
   function bindUnifiedInboxActions(rootEl, opts = {}) {
     if (!rootEl) return;
     const stayOnInbox = Boolean(opts.stayOnInbox);
+    const inFlightBtns = new WeakSet();
     rootEl.querySelectorAll('[data-hm-act]').forEach(btn => btn.addEventListener('click', async ev => {
       ev.stopPropagation();
+      if (inFlightBtns.has(btn) || btn.disabled) return;
+      inFlightBtns.add(btn);
       const act = btn.dataset.hmAct;
       const targetType = btn.dataset.hmTargetType;
       const targetId = btn.dataset.hmTargetId;
@@ -15960,7 +15918,9 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       };
       setErr('');
       const origTxt = btn.textContent;
+      const actIdemKey = btn.dataset.idemKey || (btn.dataset.idemKey = makeIdempotencyKey());
       siblingBtns.forEach(b => { b.disabled = true; });
+      btn.setAttribute('aria-busy', 'true');
       try {
         const findTask = id => (state.tasks || []).find(t => t && t.task_id === id) || null;
         const findInflight = id => {
@@ -16020,39 +15980,50 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           const inp = slotEl.querySelector('.hm-inline-inp');
           const confirmBtn = slotEl.querySelector('[data-hm-unblock-confirm]');
           const cancelBtn = slotEl.querySelector('[data-hm-inline-cancel]');
+          const unblockIdemKey = makeIdempotencyKey();
+          let unblockInFlight = false;
           const doUnblock = async () => {
+            if (unblockInFlight) return;
             setErr('');
             const note = String((inp && inp.value) || '').trim();
-            confirmBtn.disabled = true;
-            try {
-              if (note) {
-                await api(`/api/tasks/${encodeURIComponent(targetId)}/comments`, {
+            await runWithSubmitGuard(confirmBtn, async () => {
+              try {
+                if (note) {
+                  await api(`/api/tasks/${encodeURIComponent(targetId)}/comments`, {
+                    method: 'POST',
+                    headers: idempotencyHeaders(`${unblockIdemKey}-cmt`),
+                    body: JSON.stringify({ author: 'human', body: note, entry_kind: 'comment' }),
+                  });
+                }
+                const tk = findTask(targetId);
+                const nextSt = (tk && taskContinueTarget(tk.status)) || 'queued';
+                const r = await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
                   method: 'POST',
-                  body: JSON.stringify({ author: 'human', body: note, entry_kind: 'comment' }),
+                  headers: idempotencyHeaders(unblockIdemKey),
+                  body: JSON.stringify({ status: nextSt, actor: 'human' }),
                 });
+                toast(`${(tk && tk.title) || '할일'} 막힘을 풀었어요.`, 'ok', undoToastAction(r?._undoEntryId));
+                closeInlineSlot(slotEl);
+                const hadPending = Boolean(state.pendingSseRefresh);
+                flushAfterInlineClose();
+                if (!hadPending || state.pendingSseRefresh) {
+                  state.pendingSseRefresh = false;
+                  await refreshAll();
+                }
+              } catch (e2) {
+                setErr((e2 && e2.message) ? e2.message : '막힘 해제에 실패했어요.');
               }
-              const tk = findTask(targetId);
-              const nextSt = (tk && taskContinueTarget(tk.status)) || 'queued';
-              const r = await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
-                method: 'POST',
-                body: JSON.stringify({ status: nextSt, actor: 'human' }),
-              });
-              toast(`${(tk && tk.title) || '할일'} 막힘을 풀었어요.`, 'ok', undoToastAction(r?._undoEntryId));
-              closeInlineSlot(slotEl);
-              const hadPending = Boolean(state.pendingSseRefresh);
-              flushAfterInlineClose();
-              if (!hadPending || state.pendingSseRefresh) {
-                state.pendingSseRefresh = false;
-                await refreshAll();
-              }
-            } catch (e2) {
-              setErr((e2 && e2.message) ? e2.message : '막힘 해제에 실패했어요.');
-              confirmBtn.disabled = false;
-            }
+            }, {
+              busyLabel: '처리하는 중…',
+              isLocked: () => unblockInFlight,
+              setLocked: v => { unblockInFlight = v; },
+            });
           };
           confirmBtn?.addEventListener('click', doUnblock);
           cancelBtn?.addEventListener('click', () => { closeInlineSlot(slotEl); flushAfterInlineClose(); });
           inp?.addEventListener('keydown', e2 => {
+            const ime = (typeof isImeComposing === "function") ? isImeComposing(e2) : Boolean(e2 && (e2.isComposing || e2.keyCode === 229 || e2.which === 229));
+            if (ime) return;
             if (e2.key === 'Enter') { e2.preventDefault(); doUnblock(); }
             else if (e2.key === 'Escape') { closeInlineSlot(slotEl); flushAfterInlineClose(); }
           });
@@ -16074,8 +16045,10 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           }
           const r = await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
             method: 'POST',
+            headers: idempotencyHeaders(actIdemKey),
             body: JSON.stringify({ status: 'done', actor: 'human' }),
           });
+          delete btn.dataset.idemKey;
           toast(`${tk.title || '할일'} 마감 처리했어요.`, 'ok', undoToastAction(r?._undoEntryId));
           await refreshAll();
         } else if (act === 'inspect') {
@@ -16114,37 +16087,46 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
             </div>`;
           const confirmBtn = slotEl.querySelector('[data-hm-reassign-confirm]');
           const cancelBtn = slotEl.querySelector('[data-hm-inline-cancel]');
+          const reassignIdemKey = makeIdempotencyKey();
+          let reassignInFlight = false;
           confirmBtn?.addEventListener('click', async () => {
+            if (reassignInFlight) return;
             setErr('');
-            confirmBtn.disabled = true;
-            try {
-              const curSt = String(tk.status || '').trim().toLowerCase();
-              const canRequeue = ['dispatched', 'accepted', 'running', 'verifying', 'verified', 'blocked'].includes(curSt);
-              if (canRequeue) {
-                await api(`/api/tasks/${encodeURIComponent(tk.task_id)}/transition`, {
-                  method: 'POST',
-                  body: JSON.stringify({ status: 'requeued', actor: 'human' }),
+            await runWithSubmitGuard(confirmBtn, async () => {
+              try {
+                const curSt = String(tk.status || '').trim().toLowerCase();
+                const canRequeue = ['dispatched', 'accepted', 'running', 'verifying', 'verified', 'blocked'].includes(curSt);
+                if (canRequeue) {
+                  await api(`/api/tasks/${encodeURIComponent(tk.task_id)}/transition`, {
+                    method: 'POST',
+                    headers: idempotencyHeaders(`${reassignIdemKey}-tr`),
+                    body: JSON.stringify({ status: 'requeued', actor: 'human' }),
+                  });
+                }
+                await api(`/api/tasks/${encodeURIComponent(tk.task_id)}`, {
+                  method: 'PATCH',
+                  headers: idempotencyHeaders(reassignIdemKey),
+                  body: JSON.stringify({ assignee_id: null, actor: 'human' }),
                 });
+                tk.status = canRequeue ? 'requeued' : tk.status;
+                tk.assignee_id = null;
+                tk.assignee_person_id = null;
+                toast(`${tk.title || '할일'} 담당을 떼어 다시 맡길 수 있게 했어요.`, 'ok');
+                closeInlineSlot(slotEl);
+                const hadPending = Boolean(state.pendingSseRefresh);
+                flushAfterInlineClose();
+                if (!hadPending || state.pendingSseRefresh) {
+                  state.pendingSseRefresh = false;
+                  await refreshAll();
+                }
+              } catch (e2) {
+                setErr((e2 && e2.message) ? e2.message : '다시 맡기기 처리에 실패했어요.');
               }
-              await api(`/api/tasks/${encodeURIComponent(tk.task_id)}`, {
-                method: 'PATCH',
-                body: JSON.stringify({ assignee_id: null, actor: 'human' }),
-              });
-              tk.status = canRequeue ? 'requeued' : tk.status;
-              tk.assignee_id = null;
-              tk.assignee_person_id = null;
-              toast(`${tk.title || '할일'} 담당을 떼어 다시 맡길 수 있게 했어요.`, 'ok');
-              closeInlineSlot(slotEl);
-              const hadPending = Boolean(state.pendingSseRefresh);
-              flushAfterInlineClose();
-              if (!hadPending || state.pendingSseRefresh) {
-                state.pendingSseRefresh = false;
-                await refreshAll();
-              }
-            } catch (e2) {
-              setErr((e2 && e2.message) ? e2.message : '다시 맡기기 처리에 실패했어요.');
-              confirmBtn.disabled = false;
-            }
+            }, {
+              busyLabel: '처리하는 중…',
+              isLocked: () => reassignInFlight,
+              setLocked: v => { reassignInFlight = v; },
+            });
           });
           cancelBtn?.addEventListener('click', () => { closeInlineSlot(slotEl); flushAfterInlineClose(); });
           confirmBtn?.focus();
@@ -16167,17 +16149,20 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           if (targetType === 'area' || inboxKind === 'area_approval') {
             await api(`/api/areas/${encodeURIComponent(targetId)}/approve`, {
               method: 'POST',
+              headers: idempotencyHeaders(actIdemKey),
               body: JSON.stringify({ approved_by: 'human' }),
             });
             toast('영역 경계를 승인했어요.', 'ok');
           } else {
             await api(`/api/tasks/${encodeURIComponent(targetId)}/approve-proposal`, {
               method: 'POST',
+              headers: idempotencyHeaders(actIdemKey),
               body: JSON.stringify({}),
             });
             const tk = findTask(targetId);
             toast(`${(tk && tk.title) || '제안된 할일'} 승인했어요.`, 'ok');
           }
+          delete btn.dataset.idemKey;
           await refreshAll();
         } else if (act === 'confirm_link' || act === 'dismiss_link') {
           if (!targetId || !evidenceId) throw new Error('할일 ID 또는 증거 ID가 없습니다.');
@@ -16185,8 +16170,10 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           const endpoint = isConfirm ? 'confirm-link' : 'dismiss-link';
           await api(`/api/tasks/${encodeURIComponent(targetId)}/evidence/${encodeURIComponent(evidenceId)}/${endpoint}`, {
             method: 'POST',
+            headers: idempotencyHeaders(actIdemKey),
             body: JSON.stringify({}),
           });
+          delete btn.dataset.idemKey;
           toast(isConfirm ? '이 할일의 통과로 연결을 확인했어요.' : '연결 후보를 제외했어요.', 'ok');
           await refreshAll();
         } else if (act === 'view_task') {
@@ -16198,6 +16185,8 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         setErr(msg);
         toast(msg, 'err');
       } finally {
+        inFlightBtns.delete(btn);
+        btn.removeAttribute('aria-busy');
         siblingBtns.forEach(b => { b.disabled = false; });
         btn.textContent = origTxt;
       }
@@ -17029,6 +17018,8 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       };
       c.addEventListener('click', runKpi);
       c.addEventListener('keydown', ev => {
+        const ime = (typeof isImeComposing === "function") ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+        if (ime) return;
         if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); runKpi(); }
       });
     });
@@ -17084,6 +17075,8 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       };
       c.addEventListener('click', runKpi);
       c.addEventListener('keydown', ev => {
+        const ime = (typeof isImeComposing === "function") ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+        if (ime) return;
         if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); runKpi(); }
       });
     });
@@ -17107,6 +17100,8 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         runMetric();
       });
       b.addEventListener('keydown', ev => {
+        const ime = (typeof isImeComposing === "function") ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+        if (ime) return;
         if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); runMetric(); }
       });
     });
@@ -17189,8 +17184,11 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     }));
     el.querySelectorAll('[data-ws-retry]').forEach(b => b.addEventListener('click', async e => {
       e.stopPropagation();
-      b.disabled = true;
-      try { await wsRetryTask(b.dataset.wsRetry); } finally { b.disabled = false; }
+      const retryKey = b.dataset.idemKey || (b.dataset.idemKey = makeIdempotencyKey());
+      await runWithSubmitGuard(b, async () => {
+        await wsRetryTask(b.dataset.wsRetry, retryKey);
+        delete b.dataset.idemKey;
+      }, { busyLabel: '재전송 중…' });
     }));
     // DA100-W4 (#97): Mobile home recent agent activity feed when few projects exist
     if (projs.length <= 2 && prefs.view === 'grid') {
@@ -17370,28 +17368,31 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     document.getElementById('btnInspEditProj').addEventListener('click', () => openProjectModal(p));
     document.getElementById('btnInspProjSyncGh')?.addEventListener('click', async e => {
       const btn = e.currentTarget;
-      btn.disabled = true;
-      btn.textContent = '⟳ 동기화 중...';
-      try {
-        const r = await api(`/api/projects/${encodeURIComponent(p.project_id)}/sync-github`, { method: 'POST', body: '{}' });
-        const errCount = Array.isArray(r?.errors) ? r.errors.length : 0;
-        const syncErr = r?.sync_error ? String(r.sync_error).trim() : '';
-        if (r?.ok === false || syncErr) {
-          toast(`GitHub 동기화 실패: ${syncErr || (errCount > 0 ? `오류 ${errCount}건` : '알 수 없는 오류')}`, 'err');
-        } else {
-          toast(`GitHub 동기화 완료 (${r?.synced_areas || 0}개 영역)`, 'ok');
+      const syncKey = btn.dataset.idemKey || (btn.dataset.idemKey = makeIdempotencyKey());
+      await runWithSubmitGuard(btn, async () => {
+        try {
+          const r = await api(`/api/projects/${encodeURIComponent(p.project_id)}/sync-github`, {
+            method: 'POST',
+            headers: idempotencyHeaders(syncKey),
+            body: '{}'
+          });
+          delete btn.dataset.idemKey;
+          const errCount = Array.isArray(r?.errors) ? r.errors.length : 0;
+          const syncErr = r?.sync_error ? String(r.sync_error).trim() : '';
+          if (r?.ok === false || syncErr) {
+            toast(`GitHub 동기화 실패: ${syncErr || (errCount > 0 ? `오류 ${errCount}건` : '알 수 없는 오류')}`, 'err');
+          } else {
+            toast(`GitHub 동기화 완료 (${r?.synced_areas || 0}개 영역)`, 'ok');
+          }
+          await refreshAll();
+          const refreshed = (state.projects || []).find(x => x.project_id === p.project_id);
+          if (refreshed && state.selected?.type === 'project' && state.selected?.id === p.project_id) {
+            openProjectInspector(refreshed);
+          }
+        } catch (err) {
+          toast(err.message, 'err');
         }
-        await refreshAll();
-        const refreshed = (state.projects || []).find(x => x.project_id === p.project_id);
-        if (refreshed && state.selected?.type === 'project' && state.selected?.id === p.project_id) {
-          openProjectInspector(refreshed);
-        }
-      } catch (err) {
-        toast(err.message, 'err');
-      } finally {
-        btn.disabled = false;
-        btn.textContent = '↻ GitHub 동기화';
-      }
+      }, { busyLabel: '동기화 중…' });
     });
     document.getElementById('btnInspProjAddArea')?.addEventListener('click', () => {
       if (state.projectId !== p.project_id) state.projectId = p.project_id;
@@ -17414,6 +17415,282 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
   // =========================================================
   // 뷰 ① 목표·일정 — 자유 조정 WBS 트리 + 인터랙티브 간트 차트
   // =========================================================
+  function wbsSafeSortOrder(v) {
+    if (v === null || v === undefined || v === '') return 0;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.trunc(n) : 0;
+  }
+
+  function wbsFindMilestoneTitle(milestoneId) {
+    const id = String(milestoneId || '').trim();
+    if (!id) return '';
+    const pools = [
+      ...(state.overview?.milestones || []),
+      ...(state.wbs?.milestones || []),
+      ...(state.milestones || []),
+    ];
+    const found = pools.find(m => m && String(m.milestone_id || '') === id);
+    return found && found.title ? String(found.title) : '';
+  }
+
+  function wbsShowQuickAddToast(created, title, assignedMilestoneId) {
+    const taskId = created && created.task_id ? String(created.task_id) : '';
+    const msId = assignedMilestoneId ? String(assignedMilestoneId).trim() : '';
+    const msTitle = msId ? (wbsFindMilestoneTitle(msId) || '선택한 목표') : '';
+    const shortTitle = title ? `"${truncText(title, 22)}"` : '새 할일';
+    const msg = msId
+      ? `‘${msTitle}’에 ${shortTitle} 할일을 추가했어요`
+      : `‘목표 없음’에 ${shortTitle} 할일을 추가했어요`;
+    if (!taskId) {
+      toast(msg, 'ok');
+      return;
+    }
+    toast(msg, 'ok', {
+      label: '목표 고르기',
+      onClick: async () => {
+        try {
+          await refreshAll();
+          await openRef({ kind: 'task', id: taskId });
+          requestAnimationFrame(() => {
+            const disc = document.querySelector('#inspBody details.mob-edit-disclosure');
+            if (disc) disc.open = true;
+            const sel = document.getElementById('itMilestone');
+            if (sel) {
+              sel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              try { sel.focus(); } catch {}
+            }
+          });
+        } catch (err) { toast(err.message || '상세를 열지 못했어요.', 'err'); }
+      }
+    });
+    const wrap = document.getElementById('toastWrap');
+    const toastEl = wrap && wrap.lastElementChild;
+    const closeBtn = toastEl && toastEl.querySelector('.toast-x');
+    if (toastEl && closeBtn && !toastEl.querySelector('[data-qa-undo]')) {
+      const undoBtn = document.createElement('button');
+      undoBtn.type = 'button';
+      undoBtn.className = 'toast-act';
+      undoBtn.dataset.qaUndo = taskId;
+      undoBtn.setAttribute('aria-label', '방금 추가한 할일 취소하기');
+      undoBtn.textContent = '되돌리기';
+      undoBtn.addEventListener('click', async () => {
+        undoBtn.disabled = true;
+        try {
+          await api(`/api/tasks/${encodeURIComponent(taskId)}/transition`, {
+            method: 'POST',
+            body: JSON.stringify({ status: 'cancelled', actor: 'human', close_reason: '방금 추가 취소' })
+          });
+          toast('방금 추가한 할일을 취소했어요.', 'ok');
+          await refreshAll();
+        } catch (err) {
+          toast(err.message || '되돌리지 못했어요.', 'err');
+        } finally {
+          closeBtn.click();
+        }
+      });
+      toastEl.insertBefore(undoBtn, closeBtn);
+    }
+  }
+
+  async function wbsMoveTaskStep(taskId, dir) {
+    const t = findWbsTask(taskId) || (state.tasks || []).find(x => x && x.task_id === taskId);
+    if (!t) return;
+    const msKey = String(t.milestone_id || '');
+    const parentKey = String(t.parent_task_id || '');
+    const allTasks = Array.isArray(state.tasks) && state.tasks.length ? state.tasks : [t];
+    const siblings = allTasks
+      .filter(x => x && String(x.milestone_id || '') === msKey && String(x.parent_task_id || '') === parentKey)
+      .slice()
+      .sort((a, b) => {
+        const sDiff = wbsSafeSortOrder(a.sort_order) - wbsSafeSortOrder(b.sort_order);
+        if (sDiff) return sDiff;
+        return (Number(a.created_at) || 0) - (Number(b.created_at) || 0);
+      });
+    const idx = siblings.findIndex(x => x.task_id === taskId);
+    if (idx < 0 || siblings.length < 2) {
+      const curSort = wbsSafeSortOrder(t.sort_order);
+      const nextSort = dir === 'up' ? Math.max(0, curSort - 1) : curSort + 1;
+      if (nextSort === curSort) {
+        toast('이미 맨 위예요.', 'info');
+        return;
+      }
+      try {
+        await api(`/api/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body: JSON.stringify({ sort_order: nextSort }) });
+        await refreshAll();
+      } catch (err) { toast(err.message, 'err'); }
+      return;
+    }
+    const targetIdx = dir === 'up' ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= siblings.length) {
+      toast(dir === 'up' ? '이미 맨 위예요.' : '이미 맨 아래예요.', 'info');
+      return;
+    }
+    const nextOrder = siblings.slice();
+    const [moved] = nextOrder.splice(idx, 1);
+    nextOrder.splice(targetIdx, 0, moved);
+    const hasTies = siblings.some((x, i) => i > 0 && wbsSafeSortOrder(x.sort_order) === wbsSafeSortOrder(siblings[i - 1].sort_order));
+    try {
+      if (hasTies) {
+        for (let i = 0; i < nextOrder.length; i++) {
+          const item = nextOrder[i];
+          const wanted = i + 1;
+          if (wbsSafeSortOrder(item.sort_order) !== wanted) {
+            await api(`/api/tasks/${encodeURIComponent(item.task_id)}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ sort_order: wanted })
+            });
+          }
+        }
+      } else {
+        const a = siblings[idx];
+        const b = siblings[targetIdx];
+        const sortA = wbsSafeSortOrder(a.sort_order);
+        const sortB = wbsSafeSortOrder(b.sort_order);
+        await api(`/api/tasks/${encodeURIComponent(a.task_id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ sort_order: sortB })
+        });
+        await api(`/api/tasks/${encodeURIComponent(b.task_id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ sort_order: sortA })
+        });
+      }
+      await refreshAll();
+    } catch (err) { toast(err.message, 'err'); }
+  }
+
+  function openCancelTaskModal(task, opts = {}) {
+    if (!task || !task.task_id) return;
+    const tid = String(task.task_id);
+    const st = String(task.status || '').toLowerCase();
+    const isActive = ['running', 'dispatched', 'accepted', 'verifying'].includes(st);
+    const reasons = ['중복이에요', '방향이 바뀌었어요', '잘못 만들었어요', '기타'];
+    const bodyHtml = `
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div style="font-size:13px"><b>${esc(task.title || '할일')}</b>을(를) ‘안 하기로’ 바꿀까요?</div>
+        ${isActive ? `<div class="insp-reason-note is-danger" role="alert" style="margin:0">하는 중이에요. 멈추라고 알릴까요? 취소 처리하면 ‘취소됨’으로 옮겨지고 언제든 다시 살릴 수 있어요.</div>` : `<div class="muted" style="font-size:12px">취소된 할일은 진행률에서 빠지며, 상세 화면에서 언제든 ‘다시 살리기’로 되돌릴 수 있어요.</div>`}
+        <fieldset style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:0;display:flex;flex-direction:column;gap:8px">
+          <legend style="font-size:12px;font-weight:600;padding:0 4px">이유 고르기</legend>
+          ${reasons.map((r, i) => `
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
+              <input type="radio" name="cancelTaskReason" value="${esc(r)}" ${i === 0 ? 'checked' : ''}>
+              <span>${esc(r)}</span>
+            </label>
+          `).join('')}
+        </fieldset>
+        <div class="f-group">
+          <label class="f-label" for="cancelTaskNote">한 줄 메모 (선택)</label>
+          <input id="cancelTaskNote" class="f-input" type="text" placeholder="예: 비슷한 할일로 합쳤어요" autocomplete="off">
+        </div>
+        <div id="cancelTaskErr" class="pt-inline-err" role="alert" hidden></div>
+      </div>
+    `;
+    openModal(isActive ? '하는 중인 할일 안 하기로' : '할일 안 하기로', bodyHtml, async () => {
+      const picked = document.querySelector('input[name="cancelTaskReason"]:checked')?.value || '잘못 만들었어요';
+      const note = (document.getElementById('cancelTaskNote')?.value || '').trim();
+      const closeReason = note ? `${picked} — ${note}` : picked;
+      const errBox = document.getElementById('cancelTaskErr');
+      try {
+        await api(`/api/tasks/${encodeURIComponent(tid)}/transition`, {
+          method: 'POST',
+          body: JSON.stringify({ status: 'cancelled', actor: 'human', close_reason: closeReason })
+        });
+        closeModal();
+        toast(`"${truncText(task.title || '할일', 22)}" 안 하기로 바꿨어요`, 'ok', {
+          label: '되돌리기',
+          onClick: async () => {
+            try {
+              await api(`/api/tasks/${encodeURIComponent(tid)}/transition`, {
+                method: 'POST',
+                body: JSON.stringify({ status: 'queued', actor: 'human' })
+              });
+              toast('할일을 대기 목록으로 다시 살렸어요.', 'ok');
+              await refreshAll();
+              if (typeof opts.onDone === 'function') await opts.onDone();
+            } catch (err) { toast(err.message || '다시 살리지 못했어요.', 'err'); }
+          }
+        });
+        await refreshAll();
+        if (typeof opts.onDone === 'function') await opts.onDone();
+      } catch (err) {
+        if (errBox) {
+          errBox.textContent = err.message || '취소 처리에 실패했어요.';
+          errBox.hidden = false;
+        }
+        toast(err.message || '취소 처리에 실패했어요.', 'err');
+      }
+    });
+    const submitBtn = document.getElementById('btnSubmitModal');
+    const cancelBtn = document.getElementById('btnCancelModal');
+    if (submitBtn) {
+      submitBtn.textContent = isActive ? '멈추고 안 하기로' : '안 하기로';
+      submitBtn.classList.remove('primary');
+      submitBtn.classList.add('danger');
+    }
+    if (cancelBtn) cancelBtn.textContent = '닫기';
+    const noteInp = document.getElementById('cancelTaskNote');
+    noteInp?.addEventListener('keydown', e => {
+      const ime = (typeof isImeComposing === "function") ? isImeComposing(e) : Boolean(e && (e.isComposing || e.keyCode === 229 || e.which === 229));
+      if (ime) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        document.getElementById('btnSubmitModal')?.click();
+      }
+    });
+  }
+
+  function openCancelMilestoneModal(milestone, opts = {}) {
+    if (!milestone || !milestone.milestone_id) return;
+    const mid = String(milestone.milestone_id);
+    const bodyHtml = `
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <div style="font-size:13px"><b>${esc(milestone.title || '목표')}</b>을(를) ‘안 하기로’ 바꿀까요?</div>
+        <div class="muted" style="font-size:12px">‘취소됨’ 상태로 바뀌며 지연·위험 표시에서 빠집니다. 언제든 ‘다시 살리기’로 되돌릴 수 있어요.</div>
+        <div id="cancelMsErr" class="pt-inline-err" role="alert" hidden></div>
+      </div>
+    `;
+    openModal('목표 안 하기로', bodyHtml, async () => {
+      const errBox = document.getElementById('cancelMsErr');
+      const prevStatus = String(milestone.status || 'active');
+      try {
+        await api(`/api/milestones/${encodeURIComponent(mid)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'cancelled' })
+        });
+        closeModal();
+        toast(`"${truncText(milestone.title || '목표', 22)}" 안 하기로 바꿨어요`, 'ok', {
+          label: '되돌리기',
+          onClick: async () => {
+            try {
+              await api(`/api/milestones/${encodeURIComponent(mid)}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ status: prevStatus === 'cancelled' ? 'active' : prevStatus })
+              });
+              toast('목표를 다시 살렸어요.', 'ok');
+              await refreshAll();
+              if (typeof opts.onDone === 'function') await opts.onDone();
+            } catch (err) { toast(err.message || '다시 살리지 못했어요.', 'err'); }
+          }
+        });
+        await refreshAll();
+        if (typeof opts.onDone === 'function') await opts.onDone();
+      } catch (err) {
+        if (errBox) {
+          errBox.textContent = err.message || '목표 취소 처리에 실패했어요.';
+          errBox.hidden = false;
+        }
+        toast(err.message || '목표 취소 처리에 실패했어요.', 'err');
+      }
+    });
+    const submitBtn = document.getElementById('btnSubmitModal');
+    const cancelBtn = document.getElementById('btnCancelModal');
+    if (submitBtn) {
+      submitBtn.textContent = '안 하기로';
+      submitBtn.classList.remove('primary');
+      submitBtn.classList.add('danger');
+    }
+    if (cancelBtn) cancelBtn.textContent = '닫기';
+  }
   function getActiveWbsMilestoneFilter() {
     const fromState = String((state && (state.milestoneId || state.selectedMilestone)) || '').trim();
     if (fromState) return fromState;
@@ -17829,8 +18106,11 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
                     <button type="button" class="wbs-date-pill tabular-nums" data-wbs-open-date="ms:${esc(m.milestone_id)}" title="${fmtIsoInput(m.start_at)} ~ ${fmtIsoInput(m.due_at)} (눌러서 바꾸기)">${fmtDateRange(m.start_at, m.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag tabular-nums" title="마감 지남">${esc(wbsFormatDaysLate(m.due_at, nowMs, DAY))}</span>` : ''}
                   </div>
                   <div class="wbs-c-stat">${milestoneHealthBadge(m)}</div>
-                  <div class="wbs-c-act">
+                  <div class="wbs-c-act" style="gap:3px">
                     <button type="button" class="btn xs cyan" data-wbs-bcast="${esc(m.milestone_id)}" title="받는 쪽과 보낼 글을 확인한 뒤 공지합니다">팀 공지</button>
+                    ${m.status === 'cancelled'
+                      ? `<button type="button" class="btn xs ghost" data-wbs-ms-restore="${esc(m.milestone_id)}" title="취소한 목표 다시 살리기" aria-label="${esc(m.title)} 다시 살리기">다시 살리기</button>`
+                      : `<button type="button" class="btn xs ghost" data-wbs-ms-cancel="${esc(m.milestone_id)}" title="이 목표를 안 하기로 표시" aria-label="${esc(m.title)} 안 하기로">안 하기로</button>`}
                   </div>
                 </div>
               `;
@@ -18006,11 +18286,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           const act = btn.dataset.wbsAct;
           closeMobActionSheet();
           if (act === 'up' || act === 'dn') {
-            const nextSort = Math.max(0, Number(t.sort_order || 10) + (act === 'up' ? -10 : 10));
-            try {
-              await api(`/api/tasks/${encodeURIComponent(tid)}`, { method: 'PATCH', body: JSON.stringify({ sort_order: nextSort }) });
-              await refreshAll();
-            } catch (err) { toast(err.message, 'err'); }
+            await wbsMoveTaskStep(tid, act);
           } else if (act === 'sub') {
             openAddTaskModal(tid);
           } else if (act === 'insp') {
@@ -18153,7 +18429,12 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         }
       };
       inp.addEventListener('blur', commit);
-      inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') inp.blur(); if (ev.key === 'Escape') renderWbsView(el); });
+      inp.addEventListener('keydown', ev => {
+        const ime = (typeof isImeComposing === "function") ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+        if (ime) return;
+        if (ev.key === 'Enter') inp.blur();
+        if (ev.key === 'Escape') renderWbsView(el);
+      });
     }));
     // 컴팩트 날짜 클릭 → 인스펙터 날짜 입력 포커스
     el.querySelectorAll('[data-wbs-open-date]').forEach(btn => btn.addEventListener('click', async e => {
@@ -18173,16 +18454,28 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       e.stopPropagation();
       await broadcastMilestone(b.dataset.wbsBcast);
     }));
+    el.querySelectorAll('[data-wbs-ms-cancel]').forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      const mid = b.dataset.wbsMsCancel;
+      const m = msList.find(x => x && x.milestone_id === mid);
+      if (m) openCancelMilestoneModal(m);
+    }));
+    el.querySelectorAll('[data-wbs-ms-restore]').forEach(b => b.addEventListener('click', async e => {
+      e.stopPropagation();
+      const mid = b.dataset.wbsMsRestore;
+      try {
+        await api(`/api/milestones/${encodeURIComponent(mid)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'active' })
+        });
+        toast('목표를 다시 살렸어요.', 'ok');
+        await refreshAll();
+      } catch (err) { toast(err.message || '다시 살리지 못했어요.', 'err'); }
+    }));
     el.querySelectorAll('[data-wbs-move]').forEach(b => b.addEventListener('click', async e => {
       e.stopPropagation();
       const [dir, id] = b.dataset.wbsMove.split(':');
-      const t = findWbsTask(id);
-      if (!t) return;
-      const nextSort = Math.max(0, Number(t.sort_order || 10) + (dir === 'up' ? -10 : 10));
-      try {
-        await api(`/api/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ sort_order: nextSort }) });
-        await refreshAll();
-      } catch (err) { toast(err.message, 'err'); }
+      await wbsMoveTaskStep(id, dir);
     }));
     el.querySelectorAll('[data-wbs-sub]').forEach(b => b.addEventListener('click', e => {
       e.stopPropagation();
@@ -18825,31 +19118,40 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       pop.querySelectorAll('#calPopKind button').forEach(x => x.classList.toggle('active', x === b));
       pop.querySelector('#calPopAreaWrap').style.display = kind === 'task' ? 'flex' : 'none';
     }));
+    pop.querySelector('#calPopTitle')?.addEventListener('keydown', e => {
+      const ime = (typeof isImeComposing === "function") ? isImeComposing(e) : Boolean(e && (e.isComposing || e.keyCode === 229 || e.which === 229));
+      if (ime) return;
+      if (e.key === 'Enter') { e.preventDefault(); pop.querySelector('#btnSaveCalPop')?.click(); }
+      else if (e.key === 'Escape') { e.preventDefault(); closeQuickPop(); }
+    });
     pop.querySelector('#btnSaveCalPop').addEventListener('click', async () => {
       const title = pop.querySelector('#calPopTitle').value.trim();
       if (!title) return toast('제목을 입력하세요.', 'err');
       const pid = activeProjectIdFallback();
+      const activeMsId = state.milestoneId ? String(state.milestoneId).trim() : null;
       try {
         if (kind === 'ms') {
           await api('/api/milestones', {
             method: 'POST',
             body: JSON.stringify({ project_id: pid, title, start_at: parseIsoDateMs(isoDate, false), due_at: parseIsoDateMs(isoDate, true) })
           });
+          closeQuickPop();
+          toast('목표가 추가되었습니다.', 'ok');
         } else {
-          await api('/api/tasks', {
+          const created = await api('/api/tasks', {
             method: 'POST',
             body: JSON.stringify({
               project_id: pid,
               area_id: pop.querySelector('#calPopArea').value || (arList[0]?.area_id || 'shared'),
-              milestone_id: state.milestoneId || msList[0]?.milestone_id || null,
+              milestone_id: activeMsId,
               title,
               start_at: parseIsoDateMs(isoDate, false),
               due_at: parseIsoDateMs(isoDate, true)
             })
           });
+          closeQuickPop();
+          wbsShowQuickAddToast(created, title, activeMsId);
         }
-        closeQuickPop();
-        toast('일정이 추가되었습니다.', 'ok');
         await refreshAll();
       } catch (err) { toast(err.message, 'err'); }
     });
@@ -19057,7 +19359,72 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     return null;
   }
 
-  function taskCardHtml(t) {
+  function tasksSafeSortOrder(t) {
+    const raw = t && t.sort_order;
+    if (raw === null || raw === undefined || raw === '') return 0;
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.trunc(n) : 0;
+  }
+
+  function tasksPickupPrioRank(p) {
+    const key = String(p || 'P1').toUpperCase();
+    return ({ P0: 0, P1: 1, P2: 2 }[key] ?? 9);
+  }
+
+  function tasksNormPriority(p) {
+    const key = String(p || 'P1').toUpperCase();
+    return (key === 'P0' || key === 'P1' || key === 'P2') ? key : 'P1';
+  }
+
+  // Match backend pickup order: claim.rs next_tasks sorts by priority, stable over list_tasks (sort_order ASC, created_at ASC)
+  function tasksPickupCompare(a, b) {
+    const pDiff = tasksPickupPrioRank(a.priority) - tasksPickupPrioRank(b.priority);
+    if (pDiff) return pDiff;
+    const sDiff = tasksSafeSortOrder(a) - tasksSafeSortOrder(b);
+    if (sDiff) return sDiff;
+    return (Number(a.created_at) || 0) - (Number(b.created_at) || 0);
+  }
+
+  async function tasksReorderQueued(orderedTasks, movedTaskId, toIdx) {
+    if (!Array.isArray(orderedTasks) || orderedTasks.length < 2) return;
+    const fromIdx = orderedTasks.findIndex(t => t && t.task_id === movedTaskId);
+    if (fromIdx < 0 || toIdx < 0 || toIdx >= orderedTasks.length || fromIdx === toIdx) return;
+    const nextOrder = orderedTasks.slice();
+    const [moved] = nextOrder.splice(fromIdx, 1);
+    nextOrder.splice(toIdx, 0, moved);
+    const oldPrio = tasksNormPriority(moved.priority);
+    let newPrio = oldPrio;
+    const prev = nextOrder[toIdx - 1];
+    const next = nextOrder[toIdx + 1];
+    if (prev && tasksPickupPrioRank(newPrio) < tasksPickupPrioRank(prev.priority)) {
+      newPrio = tasksNormPriority(prev.priority);
+    }
+    if (next && tasksPickupPrioRank(newPrio) > tasksPickupPrioRank(next.priority)) {
+      newPrio = tasksNormPriority(next.priority);
+    }
+    try {
+      for (let i = 0; i < nextOrder.length; i++) {
+        const item = nextOrder[i];
+        const wantedSort = (i + 1) * 10;
+        const patch = {};
+        if (tasksSafeSortOrder(item) !== wantedSort) patch.sort_order = wantedSort;
+        if (item.task_id === movedTaskId && newPrio !== oldPrio) patch.priority = newPrio;
+        if (Object.keys(patch).length > 0) {
+          await api(`/api/tasks/${encodeURIComponent(item.task_id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(patch)
+          });
+        }
+      }
+      const prioNote = newPrio !== oldPrio ? ` · 중요도 ${newPrio}로 바꿈` : '';
+      toast(`가져갈 순서를 ${toIdx + 1}번째로 바꿨어요${prioNote}`, 'ok');
+      await refreshAll();
+    } catch (err) {
+      toast(err.message || '순서를 바꾸지 못했어요.', 'err');
+    }
+  }
+
+  function taskCardHtml(t, cardOpts = null) {
     const inspOpen = isMobileViewport()
       ? Boolean(document.getElementById('rightInspector')?.classList.contains('mob-open'))
       : Boolean(state.desktopInspOpen);
@@ -19066,6 +19433,9 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     const prefs = loadTaskBoardPrefs();
     const isOneWay = t.merge_danger_door === 'one-way' || t.priority === 'P0';
     const nextSt = nextQuickStatus(t.status);
+    const canCancelCard = t.status !== 'cancelled' && !isTaskProgressDoneStatus(t.status);
+    const pickupOrder = (cardOpts && Number.isInteger(cardOpts.pickupIndex)) ? cardOpts.pickupIndex : null;
+    const pickupTotal = (cardOpts && Number.isInteger(cardOpts.pickupTotal)) ? cardOpts.pickupTotal : 0;
     const uxiCtx = [];
     if (t.spec_path || t.spec_url) uxiCtx.push({ icon: 'file', text: '설계' });
     if (t.issue_number) uxiCtx.push({ icon: '', text: `#${t.issue_number}` });
@@ -19078,7 +19448,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       ? refHtml({ kind: 'pr', id: String(t.pr_number), label: `PR #${t.pr_number}`, cls: 'badge cyan tc-id', title: `PR #${t.pr_number} 상세 열기` })
       : '';
     return `
-      <div class="task-card ${isSel ? 'selected' : ''} ${isChecked ? 'is-checked' : ''} ${prefs.compact ? 'compact-card' : ''}" data-task-id="${esc(t.task_id)}" data-ref="task:${esc(t.task_id)}" draggable="true">
+      <div class="task-card ${isSel ? 'selected' : ''} ${isChecked ? 'is-checked' : ''} ${prefs.compact ? 'compact-card' : ''}" data-task-id="${esc(t.task_id)}" data-ref="task:${esc(t.task_id)}"${pickupOrder !== null ? ` data-pickup-idx="${pickupOrder}"` : ''} draggable="true">
         ${nextSt ? `<div class="tc-hover-bar">
           <button type="button" class="tc-qbtn" data-tc-adv="${esc(t.task_id)}" data-tc-next="${esc(nextSt)}" title="다음 단계(${esc(tasksStatusLabel(nextSt))})로 옮기기" aria-label="다음 단계로 옮기기">→</button>
         </div>` : ''}
@@ -19087,6 +19457,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
             <label class="tc-chk-wrap" onclick="event.stopPropagation()">
               <input type="checkbox" class="tc-chk" data-tc-chk="${esc(t.task_id)}" ${isChecked ? 'checked' : ''} aria-label="${esc(t.title)} 선택">
             </label>
+            ${pickupOrder !== null ? `<span class="badge cyan tabular-nums" title="에이전트가 가져갈 순서 ${pickupOrder + 1}번째" aria-label="가져갈 순서 ${pickupOrder + 1}번째">${pickupOrder + 1}</span>` : ''}
             ${areaColorBadge(t.area_name || t.area_id)}
             ${isOneWay ? `<span class="badge danger" title="중요 / P0">꼭 확인</span>` : `<span class="badge">${esc(t.priority || 'P1')}</span>`}
             ${isLateCard ? `<span class="badge warn">늦음</span>` : ''}
@@ -19101,8 +19472,10 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         <div class="tc-foot">
           <span class="mono soft tc-assignee">${uxiAssigneeHtml}</span>
           <span class="tc-actions ${isBlockedCard ? 'w2-blocked-acts' : ''}">
+            ${pickupOrder !== null && pickupTotal > 1 ? `<button type="button" class="btn xs ghost" data-tc-qmove="up" data-task-id="${esc(t.task_id)}" ${pickupOrder === 0 ? 'disabled' : ''} title="위로 올리기" aria-label="${esc(t.title)} 위로 올리기" style="padding:0 5px">↑</button><button type="button" class="btn xs ghost" data-tc-qmove="dn" data-task-id="${esc(t.task_id)}" ${pickupOrder === pickupTotal - 1 ? 'disabled' : ''} title="아래로 내리기" aria-label="${esc(t.title)} 아래로 내리기" style="padding:0 5px">↓</button>` : ''}
             ${isBlockedCard ? `<button type="button" class="tc-blockreason-btn" data-tc-blockreason="${esc(t.task_id)}" title="이력에서 막힌 까닭 확인" aria-label="${esc(t.title)} 막힌 까닭 보기">까닭 보기</button>` : ''}
             ${isBlockedCard && nextSt ? `<button type="button" class="tc-unblock-btn" data-tc-adv="${esc(t.task_id)}" data-tc-next="${esc(nextSt)}" title="막힘 풀고 ${esc(tasksStatusLabel(nextSt))} 단계로 옮기기" aria-label="${esc(t.title)} 막힘 풀기">풀기 →</button>` : ''}
+            ${canCancelCard ? `<button type="button" class="btn xs ghost" data-tc-cancel="${esc(t.task_id)}" title="안 하기로 표시" aria-label="${esc(t.title)} 안 하기로" style="padding:0 6px">안 하기로</button>` : ''}
             <button type="button" class="tc-move-btn" data-tc-move="${esc(t.task_id)}" aria-label="${esc(t.title)} 상태 바꾸기">상태 바꾸기</button>
           </span>
         </div>
@@ -19376,9 +19749,10 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           return `<button type="button" class="mob-kanban-pill ${idx === 0 ? 'active' : ''}" data-mob-kcol="${c.key}" role="tab" aria-selected="${idx === 0 ? 'true' : 'false'}">${c.short} <span class="mono tabular-nums">${cnt}</span>${c.key === 'done' && cancelledItems.length > 0 ? ` <span class="muted tabular-nums">· 취소 ${cancelledItems.length}</span>` : ''}</button>`;
         }).join('')}
       </div>`;
+      const queuedOrdered = tasks.filter(t => cols[0].match(t.status)).slice().sort(tasksPickupCompare);
       const colDot = { queued: '', running: 'ok pulse', verifying: 'cyan', blocked: 'danger', done: 'ok' };
       bodyHtml = `${mobPillsHtml}<div class="kanban-cols-5" id="kanbanColsWrap" style="${prefs.hideEmpty ? 'display:flex;gap:10px;align-items:stretch' : ''}">${cols.map(c => {
-        const items = tasks.filter(t => c.match(t.status));
+        const items = c.key === 'queued' ? queuedOrdered : tasks.filter(t => c.match(t.status));
         const hasVisibleCancelled = c.key === 'done' && cancelledItems.length > 0;
         const limit = Number(prefs.wip[c.key] || 0);
         const overWip = limit > 0 && items.length > limit;
@@ -19401,12 +19775,13 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
               </span>
             </div>
             <div class="kanban-col-body">
-              ${items.length ? items.map(taskCardHtml).join('') : (hasVisibleCancelled ? '' : `
+              ${c.key === 'queued' && items.length > 0 ? `<div class="muted" style="font-size:11px;padding:0 2px 4px">위에서부터 에이전트가 가져가요 · 끌거나 ↑↓로 바꾸기</div>` : ''}
+              ${items.length ? (c.key === 'queued' ? items.map((t, i) => taskCardHtml(t, { pickupIndex: i, pickupTotal: items.length })).join('') : items.map(t => taskCardHtml(t)).join('')) : (hasVisibleCancelled ? '' : `
                 <div class="kanban-empty-col">
                   <span>항목 없음</span>
                   <button type="button" class="btn sm" data-col-add-task="${c.key}" style="width:100%">+ 이 상태에 할일 추가</button>
                 </div>`)}
-              ${hasVisibleCancelled ? `<div class="muted tabular-nums" style="font-size:11px;margin-top:6px;padding-top:6px;border-top:1px dashed var(--line)">취소 ${cancelledItems.length}</div>${cancelledItems.map(taskCardHtml).join('')}` : ''}
+              ${hasVisibleCancelled ? `<div class="muted tabular-nums" style="font-size:11px;margin-top:6px;padding-top:6px;border-top:1px dashed var(--line)">취소 ${cancelledItems.length}</div>${cancelledItems.map(t => taskCardHtml(t)).join('')}` : ''}
               ${c.key === 'queued' ? `
                 <form class="kanban-quick-add ${state.mobQuickAddOpen ? '' : 'mob-qadd-hidden'}" id="kanbanQuickAddForm">
                   <input id="kanbanQuickAddInp" type="text" placeholder="+ 새 할일 추가..." autocomplete="off">
@@ -19865,12 +20240,18 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       });
     }));
 
-    // 인라인 빠른 과제 추가 (승인된 area_id 자동 바인딩)
+    // 인라인 빠른 과제 추가 (승인된 area_id 자동 바인딩, 목표는 현재 필터가 있을 때만 지정)
+    el.querySelector('#kanbanQuickAddInp')?.addEventListener('keydown', ev => {
+      const ime = (typeof isImeComposing === "function") ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+      if (ime && ev.key === 'Enter') ev.preventDefault();
+    });
     el.querySelector('#kanbanQuickAddForm')?.addEventListener('submit', async e => {
       e.preventDefault();
+      const form = e.currentTarget;
       const inp = el.querySelector('#kanbanQuickAddInp');
+      const btn = form?.querySelector('button[type="submit"]');
       const title = (inp?.value || '').trim();
-      if (!title) return;
+      if (!title || form?.dataset.inFlight === '1') return;
       const pid = activeProjectIdFallback();
       const projAreas = (state.areas || []).filter(a => !pid || a.project_id === pid);
       const areaId = (f.area && projAreas.some(a => a.area_id === f.area && a.approved_by))
@@ -19891,21 +20272,33 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         }
         return;
       }
-      try {
-        await api('/api/tasks', {
-          method: 'POST',
-          body: JSON.stringify({
-            project_id: pid,
-            milestone_id: state.milestoneId || (state.overview?.milestones?.[0]?.milestone_id || ''),
-            area_id: areaId,
-            title,
-            priority: 'P1',
-          }),
-        });
-        inp.value = '';
-        toast(`할일 "${title}" 추가됨`, 'ok');
-        await refreshAll();
-      } catch (err) { toast(err.message, 'err'); }
+      const targetMsId = state.milestoneId ? String(state.milestoneId).trim() : null;
+      const idemKey = (typeof makeIdempotencyKey === 'function') ? (form.dataset.idemKey || makeIdempotencyKey()) : `qa-${Date.now()}`;
+      form.dataset.idemKey = idemKey;
+      form.dataset.inFlight = '1';
+      const doSubmit = async () => {
+        try {
+          const created = await api('/api/tasks', {
+            method: 'POST',
+            headers: (typeof idempotencyHeaders === 'function') ? idempotencyHeaders(idemKey) : { 'X-Idempotency-Key': idemKey },
+            body: JSON.stringify({
+              project_id: pid,
+              milestone_id: targetMsId,
+              area_id: areaId,
+              title,
+              priority: 'P1',
+            }),
+          });
+          delete form.dataset.idemKey;
+          inp.value = '';
+          if (typeof wbsShowQuickAddToast === 'function') wbsShowQuickAddToast(created, title, targetMsId);
+          else toast(`할일 "${title}" 추가됨`, 'ok');
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
+        finally { delete form.dataset.inFlight; }
+      };
+      if (typeof runWithSubmitGuard === 'function' && btn) await runWithSubmitGuard(btn, doSubmit, { busyLabel: '…' });
+      else await doSubmit();
     });
 
     // 멀티 선택 체크박스 & 일괄 상태 전이
@@ -19983,11 +20376,17 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       if (e.target.value === '__none__') return;
       await runPlnBulkPatch({ milestone_id: e.target.value }, '목표 옮기기');
     });
+    el.querySelector('#tblQuickAddInp')?.addEventListener('keydown', ev => {
+      const ime = (typeof isImeComposing === "function") ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+      if (ime && ev.key === 'Enter') ev.preventDefault();
+    });
     el.querySelector('#tblQuickAddForm')?.addEventListener('submit', async e => {
       e.preventDefault();
+      const form = e.currentTarget;
       const inp = el.querySelector('#tblQuickAddInp');
+      const btn = form?.querySelector('button[type="submit"]');
       const title = (inp?.value || '').trim();
-      if (!title) return;
+      if (!title || form?.dataset.inFlight === '1') return;
       const pid = activeProjectIdFallback();
       const projAreas = (state.areas || []).filter(a => !pid || a.project_id === pid);
       const areaId = (f.area && projAreas.some(a => a.area_id === f.area && a.approved_by))
@@ -20008,21 +20407,33 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         }
         return;
       }
-      try {
-        await api('/api/tasks', {
-          method: 'POST',
-          body: JSON.stringify({
-            project_id: pid,
-            milestone_id: state.milestoneId || (state.overview?.milestones?.[0]?.milestone_id || ''),
-            area_id: areaId,
-            title,
-            priority: f.priority || 'P1',
-          }),
-        });
-        inp.value = '';
-        toast(`할일 "${title}" 추가됨`, 'ok');
-        await refreshAll();
-      } catch (err) { toast(err.message || String(err), 'err'); }
+      const targetMsId = state.milestoneId ? String(state.milestoneId).trim() : null;
+      const idemKey = (typeof makeIdempotencyKey === 'function') ? (form.dataset.idemKey || makeIdempotencyKey()) : `tqa-${Date.now()}`;
+      form.dataset.idemKey = idemKey;
+      form.dataset.inFlight = '1';
+      const doSubmit = async () => {
+        try {
+          const created = await api('/api/tasks', {
+            method: 'POST',
+            headers: (typeof idempotencyHeaders === 'function') ? idempotencyHeaders(idemKey) : { 'X-Idempotency-Key': idemKey },
+            body: JSON.stringify({
+              project_id: pid,
+              milestone_id: targetMsId,
+              area_id: areaId,
+              title,
+              priority: f.priority || 'P1',
+            }),
+          });
+          delete form.dataset.idemKey;
+          inp.value = '';
+          if (typeof wbsShowQuickAddToast === 'function') wbsShowQuickAddToast(created, title, targetMsId);
+          else toast(`할일 "${title}" 추가됨`, 'ok');
+          await refreshAll();
+        } catch (err) { toast(err.message || String(err), 'err'); }
+        finally { delete form.dataset.inFlight; }
+      };
+      if (typeof runWithSubmitGuard === 'function' && btn) await runWithSubmitGuard(btn, doSubmit, { busyLabel: '저장하는 중…' });
+      else await doSubmit();
     });
     el.querySelector('#btnTaskCols')?.addEventListener('click', e => {
       e.stopPropagation();
@@ -20047,7 +20458,11 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       }));
       setTimeout(() => {
         document.addEventListener('click', ev => { if (!pop.contains(ev.target)) closePop(); }, { signal: ac.signal });
-        window.addEventListener('keydown', ev => { if (ev.key === 'Escape') closePop(); }, { signal: ac.signal });
+        window.addEventListener('keydown', ev => {
+          const ime = (typeof isImeComposing === "function") ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+          if (ime) return;
+          if (ev.key === 'Escape') closePop();
+        }, { signal: ac.signal });
       }, 0);
     });
 
@@ -20071,14 +20486,79 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       } catch (err) { toast(err.message, 'err'); }
     }));
 
-    // 칸반 드래그앤드롭 상태 전이
+    // 카드 빠른 취소 (안 하기로) & 대기열 순서 버튼 (↑/↓)
+    const getQueuedOrderedList = () => tasks
+      .filter(t => ['queued', 'requeued', 'assigned'].includes(String(t.status || '').toLowerCase()))
+      .slice()
+      .sort(tasksPickupCompare);
+    el.querySelectorAll('[data-tc-cancel]').forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      const id = b.dataset.tcCancel;
+      const tk = (state.tasks || []).find(x => x.task_id === id);
+      if (tk && typeof openCancelTaskModal === 'function') openCancelTaskModal(tk);
+    }));
+    el.querySelectorAll('[data-tc-qmove]').forEach(b => b.addEventListener('click', async e => {
+      e.stopPropagation();
+      const dir = b.dataset.tcQmove;
+      const id = b.dataset.taskId;
+      const qList = getQueuedOrderedList();
+      const idx = qList.findIndex(x => x.task_id === id);
+      if (idx < 0) return;
+      const toIdx = dir === 'up' ? idx - 1 : idx + 1;
+      await tasksReorderQueued(qList, id, toIdx);
+    }));
+
+    // 칸반 드래그앤드롭 상태 전이 & 대기열 순서 바꾸기
+    let draggedTaskId = '';
+    let draggedFromCol = '';
     el.querySelectorAll('.task-card[draggable="true"]').forEach(card => {
       card.addEventListener('dragstart', e => {
+        draggedTaskId = card.dataset.taskId || '';
+        draggedFromCol = card.closest('.kanban-col[data-drop-col]')?.dataset.dropCol || '';
         card.classList.add('dragging');
-        e.dataTransfer.setData('text/plain', card.dataset.taskId || '');
+        e.dataTransfer.setData('text/plain', draggedTaskId);
       });
-      card.addEventListener('dragend', () => card.classList.remove('dragging'));
+      card.addEventListener('dragend', () => {
+        draggedTaskId = '';
+        draggedFromCol = '';
+        card.classList.remove('dragging');
+        el.querySelectorAll('.kanban-col[data-drop-col="queued"] .task-card').forEach(c => {
+          c.style.boxShadow = '';
+        });
+      });
     });
+    const queuedCol = el.querySelector('.kanban-col[data-drop-col="queued"]');
+    if (queuedCol) {
+      queuedCol.querySelectorAll('.task-card[data-pickup-idx]').forEach(card => {
+        card.addEventListener('dragover', e => {
+          if (draggedFromCol !== 'queued' || !draggedTaskId || draggedTaskId === card.dataset.taskId) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const rect = card.getBoundingClientRect();
+          const before = (e.clientY - rect.top) < rect.height / 2;
+          card.style.boxShadow = before ? '0 -2px 0 0 var(--cyan, #06b6d4)' : '0 2px 0 0 var(--cyan, #06b6d4)';
+        });
+        card.addEventListener('dragleave', () => { card.style.boxShadow = ''; });
+        card.addEventListener('drop', async e => {
+          card.style.boxShadow = '';
+          const tid = e.dataTransfer.getData('text/plain') || draggedTaskId;
+          if (draggedFromCol !== 'queued' || !tid) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const targetId = card.dataset.taskId;
+          if (!targetId || tid === targetId) return;
+          const qList = getQueuedOrderedList();
+          const fromIdx = qList.findIndex(x => x.task_id === tid);
+          const rawToIdx = qList.findIndex(x => x.task_id === targetId);
+          if (fromIdx < 0 || rawToIdx < 0) return;
+          const rect = card.getBoundingClientRect();
+          const before = (e.clientY - rect.top) < rect.height / 2;
+          let toIdx = before ? rawToIdx : rawToIdx + 1;
+          if (fromIdx < toIdx) toIdx--;
+          await tasksReorderQueued(qList, tid, toIdx);
+        });
+      });
+    }
     el.querySelectorAll('.kanban-col[data-drop-col]').forEach(col => {
       col.addEventListener('dragover', e => { e.preventDefault(); col.classList.add('drop-over'); });
       col.addEventListener('dragleave', () => col.classList.remove('drop-over'));
@@ -20088,6 +20568,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         const tid = e.dataTransfer.getData('text/plain');
         const targetSt = col.dataset.dropCol;
         if (!tid || !targetSt) return;
+        if (draggedFromCol === 'queued' && targetSt === 'queued') return;
         const tk = (state.tasks || []).find(x => x.task_id === tid) || { task_id: tid };
         try {
           const r = await transitionTaskWithAssigneeGuard(tk, targetSt, {
@@ -23278,6 +23759,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           }));
         });
         roomInp.addEventListener('keydown', e => {
+          if (isImeComposing(e)) return;
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
             e.preventDefault();
             sendRoomComment();
@@ -25046,6 +25528,8 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       const clearBtn = document.getElementById('btnClearInsp');
       if (clearBtn) clearBtn.addEventListener('click', ()=>setPlnPeekMode('side'));
       window.addEventListener('keydown', (e)=>{
+        const ime = (typeof isImeComposing === "function") ? isImeComposing(e) : Boolean(e && (e.isComposing || e.keyCode === 229 || e.which === 229));
+        if (ime) return;
         if (e.key === 'Escape' && !isMobileViewport() && getPlnPeekMode() !== 'side') setPlnPeekMode('side');
       });
     }
@@ -25852,7 +26336,12 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
             <div class="insp-summary-label">남은 할일 (늦은 것 · 막힌 것 먼저)</div>
             <div class="insp-ref-list">${remainingTasks.map(t => inspTaskRowHtml(t, { showAssignee: true, showDue: true })).join('')}</div>
           </div>` : ''}
-        <button type="button" class="btn sm primary" id="btnMsAddTask" style="margin-top:2px">+ 이 목표에 할일 추가</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">
+          <button type="button" class="btn sm primary" id="btnMsAddTask">+ 이 목표에 할일 추가</button>
+          ${m.status === 'cancelled'
+            ? `<button type="button" class="btn sm" id="btnRestoreMsInsp">다시 살리기</button>`
+            : `<button type="button" class="btn sm danger-outline" id="btnCancelMsInsp">안 하기로</button>`}
+        </div>
       </div>
       <div class="insp-sec">
         <details class="mob-edit-disclosure">
@@ -25865,10 +26354,10 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
               <div class="f-group"><label>마감일</label><input id="imDue" type="date" value="${fmtIsoInput(m.due_at)}"></div>
               <div class="f-group"><label>상태</label>
                 <select id="imStatus">
-                  ${['planned', 'active', 'at_risk', 'done', 'cancelled'].map(s => `<option value="${s}" ${m.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+                  ${[['planned', '예정'], ['active', '진행 중'], ['at_risk', '늦어질 수 있음'], ['done', '완료'], ['cancelled', '취소됨']].map(([s, lbl]) => `<option value="${s}" ${m.status === s ? 'selected' : ''}>${lbl}</option>`).join('')}
                 </select>
               </div>
-              <div class="f-group"><label>정렬 순서</label><input id="imSort" type="number" value="${m.sort_order || 10}"></div>
+              <div class="f-group"><label>정렬 순서</label><input id="imSort" type="number" value="${(m.sort_order !== null && m.sort_order !== undefined && m.sort_order !== '' && Number.isFinite(Number(m.sort_order))) ? Number(m.sort_order) : 0}"></div>
               <div class="f-group full"><label>완료 기준 (Goal Criteria)</label><textarea id="imCriteria" rows="3">${esc(m.goal_criteria || '')}</textarea></div>
             </div>
             <div style="display:flex;gap:6px;margin-top:4px">
@@ -25882,6 +26371,8 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
 
     document.getElementById('btnSaveMsInsp').addEventListener('click', async () => {
       try {
+        const rawSort = document.getElementById('imSort').value;
+        const parsedSort = (rawSort !== '' && Number.isFinite(Number(rawSort))) ? Math.trunc(Number(rawSort)) : 0;
         const r = await api(`/api/milestones/${encodeURIComponent(m.milestone_id)}`, {
           method: 'PATCH',
           body: JSON.stringify({
@@ -25889,7 +26380,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
             start_at: parseIsoDateMs(document.getElementById('imStart').value, false),
             due_at: parseIsoDateMs(document.getElementById('imDue').value, true),
             status: document.getElementById('imStatus').value,
-            sort_order: Number(document.getElementById('imSort').value || 10),
+            sort_order: parsedSort,
             goal_criteria: document.getElementById('imCriteria').value.trim()
           })
         });
@@ -25898,6 +26389,28 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       } catch (err) { toast(err.message, 'err'); }
     });
     document.getElementById('btnBcastMsInsp').addEventListener('click', () => broadcastMilestone(m.milestone_id));
+    document.getElementById('btnCancelMsInsp')?.addEventListener('click', () => {
+      if (typeof openCancelMilestoneModal === 'function') {
+        openCancelMilestoneModal(m, {
+          onDone: () => {
+            const fresh = inspFindAllMilestones().find(x => x && x.milestone_id === m.milestone_id);
+            if (fresh) openMilestoneInspector(fresh);
+          }
+        });
+      }
+    });
+    document.getElementById('btnRestoreMsInsp')?.addEventListener('click', async () => {
+      try {
+        await api(`/api/milestones/${encodeURIComponent(m.milestone_id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'active' })
+        });
+        toast('목표를 다시 살렸어요.', 'ok');
+        await refreshAll();
+        const fresh = inspFindAllMilestones().find(x => x && x.milestone_id === m.milestone_id);
+        if (fresh) openMilestoneInspector(fresh);
+      } catch (err) { toast(err.message || '다시 살리지 못했어요.', 'err'); }
+    });
     document.getElementById('btnMsAddTask')?.addEventListener('click', () => {
       openAddTaskModal(null);
       const sel = document.getElementById('mtMs');
@@ -26074,15 +26587,20 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       </div>
     `;
     const inspCanStart = !isTaskProgressDoneStatus(t.status) && t.status !== 'running' && t.status !== 'cancelled';
+    const inspIsCancelled = t.status === 'cancelled';
+    const inspAllMilestones = inspFindAllMilestones();
     const inspStatusActionsHtml = `
       <div class="insp-sec pt-insp-status-sec">
         <div class="pt-insp-status-bar">
-          <span class="muted" style="font-size:11.5px">상태 빠른 전환</span>
+          <span class="muted" style="font-size:11.5px">${inspIsCancelled ? '취소된 할일' : '상태 빠른 전환'}</span>
           <div class="pt-insp-status-btns">
+            ${inspIsCancelled ? `<button type="button" class="btn xs primary" id="btnRestoreTaskInsp" aria-label="취소한 할일 다시 살리기">다시 살리기</button>` : ''}
             ${inspCanStart ? `<button type="button" class="btn xs primary" id="btnStartTaskInsp">하는 중 시작</button>` : ''}
-            ${!isTaskProgressDoneStatus(t.status) && t.status !== 'cancelled' ? `<button type="button" class="btn xs emerald" id="btnQuickDoneTaskInsp">완료</button>` : ''}
+            ${!isTaskProgressDoneStatus(t.status) && !inspIsCancelled ? `<button type="button" class="btn xs emerald" id="btnQuickDoneTaskInsp">완료</button>` : ''}
+            ${!isTaskProgressDoneStatus(t.status) && !inspIsCancelled ? `<button type="button" class="btn xs danger-outline" id="btnCancelTaskInsp" aria-label="이 할일 안 하기로 표시">안 하기로</button>` : ''}
           </div>
         </div>
+        ${inspIsCancelled && t.close_reason ? `<div class="muted" style="font-size:12px;margin-top:4px">취소 이유: ${esc(t.close_reason)}</div>` : ''}
         <div id="taskAssignRunPrompt" class="pt-assign-run-inline" hidden>
           <p class="pt-assign-run-msg">누가 할지 먼저 정해 주세요</p>
           <div class="pt-assign-run-row">
@@ -26111,6 +26629,12 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
               <div class="f-group"><label>선행 의존 (쉼표 구분)</label><input id="itDeps" value="${esc(parseList(t.depends_on).join(', '))}" placeholder="먼저 끝날 할일 번호"><div id="itDepsErr" role="alert" style="color:var(--red);font-size:11px;margin-top:2px" hidden></div></div>
               <div class="f-group"><label>상위 할일 번호</label><input id="itParent" value="${esc(t.parent_task_id || '')}" placeholder="상위 할일 번호"></div>
               <div class="f-group"><label for="itAssignee">담당자</label><select id="itAssignee">${buildAssigneeSelectOptionsHtml(t.project_id || state.projectId, getTaskAssigneeValue(t), { unassignedLabel: '담당 없음' })}</select></div>
+              <div class="f-group"><label for="itMilestone">목표</label>
+                <select id="itMilestone">
+                  <option value="" ${!t.milestone_id ? 'selected' : ''}>목표 없음</option>
+                  ${inspAllMilestones.map(ms => `<option value="${esc(ms.milestone_id)}" ${String(t.milestone_id || '') === String(ms.milestone_id) ? 'selected' : ''}>${esc(ms.title || '목표')}</option>`).join('')}
+                </select>
+              </div>
               <div class="f-group"><label>우선순위</label>
                 <select id="itPrio">${['P0', 'P1', 'P2'].map(p => `<option value="${p}" ${t.priority === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
               </div>
@@ -26165,6 +26689,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       { key: 'depends_on', id: 'itDeps', norm: v => String(v ?? '').split(',').map(s => s.trim()).filter(Boolean).join(','), fromTask: tk => parseList(tk.depends_on).join(', ') },
       { key: 'parent_task_id', id: 'itParent', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.parent_task_id ?? '') },
       { key: 'assignee_id', id: 'itAssignee', norm: v => String(v ?? '').trim(), fromTask: tk => getTaskAssigneeValue(tk) },
+      { key: 'milestone_id', id: 'itMilestone', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.milestone_id ?? '') },
       { key: 'priority', id: 'itPrio', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.priority ?? 'P1') },
       { key: 'description', id: 'itDesc', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.description ?? '') },
       { key: 'spec_path', id: 'itSpecPath', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.spec_path ?? '') },
@@ -26246,6 +26771,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
             depends_on: deps,
             parent_task_id: document.getElementById('itParent').value.trim() || null,
             ...assigneePatch,
+            milestone_id: document.getElementById('itMilestone')?.value || null,
             priority: document.getElementById('itPrio').value,
             description: document.getElementById('itDesc').value.trim(),
             spec_path: document.getElementById('itSpecPath').value.trim() || null,
@@ -26305,6 +26831,33 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     };
     document.getElementById('btnDoneTaskInsp')?.addEventListener('click', handleInspDone);
     document.getElementById('btnQuickDoneTaskInsp')?.addEventListener('click', handleInspDone);
+    document.getElementById('btnCancelTaskInsp')?.addEventListener('click', () => {
+      if (typeof openCancelTaskModal === 'function') {
+        openCancelTaskModal(t, {
+          onDone: async () => {
+            const fresh = (state.tasks || []).find(x => x.task_id === t.task_id);
+            if (fresh) await openTaskInspector(fresh);
+          }
+        });
+      }
+    });
+    document.getElementById('btnRestoreTaskInsp')?.addEventListener('click', async () => {
+      showInlineTaskErr('taskTransitionInlineErr', '');
+      try {
+        await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
+          method: 'POST',
+          body: JSON.stringify({ status: 'queued', actor: 'human' })
+        });
+        toast('할일을 대기 목록으로 다시 살렸어요.', 'ok');
+        await refreshAll();
+        const fresh = (state.tasks || []).find(x => x.task_id === t.task_id);
+        if (fresh) await openTaskInspector(fresh);
+      } catch (err) {
+        const msg = String(err?.message || '다시 살리지 못했어요.');
+        showInlineTaskErr('taskTransitionInlineErr', msg);
+        toast(msg, 'err');
+      }
+    });
     document.getElementById('btnTaskReassign')?.addEventListener('click', async () => {
       const sel = document.getElementById('taskReassignSel');
       const fb = document.getElementById('taskReassignFeedback');
@@ -27589,8 +28142,67 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
   }
 
   // =========================================================
-  // 액션 & 모달
+  // 액션 & 모달 (중복 제출 가드 · 멱등성 키 공용 헬퍼)
   // =========================================================
+  let _modalOpenSeq = 0;
+  let _modalSubmitInFlight = false;
+  let _modalIdempotencyKey = '';
+  let _syncGithubInFlight = false;
+  const _rebaseInFlightAreas = new Set();
+
+  function makeIdempotencyKey() {
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+      }
+    } catch { /* fallback */ }
+    return `idem-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  function idempotencyHeaders(key) {
+    const k = String(key || '').trim();
+    return k ? { 'X-Idempotency-Key': k } : {};
+  }
+
+  function currentModalIdempotencyKey() {
+    if (!_modalIdempotencyKey) _modalIdempotencyKey = makeIdempotencyKey();
+    return _modalIdempotencyKey;
+  }
+
+  async function runWithSubmitGuard(btn, fn, opts = {}) {
+    const guardMap = runWithSubmitGuard._inFlight || (runWithSubmitGuard._inFlight = new WeakSet());
+    const keyObj = btn && typeof btn === 'object' ? btn : null;
+    if (keyObj && guardMap.has(keyObj)) return undefined;
+    if (opts && typeof opts.isLocked === 'function' && opts.isLocked()) return undefined;
+    if (keyObj) guardMap.add(keyObj);
+    if (opts && typeof opts.setLocked === 'function') opts.setLocked(true);
+    const prevDisabled = keyObj ? Boolean(keyObj.disabled) : false;
+    const prevBusy = keyObj && typeof keyObj.getAttribute === 'function' ? keyObj.getAttribute('aria-busy') : null;
+    const prevText = keyObj ? keyObj.textContent : '';
+    const hasBusyLabel = Boolean(opts && opts.busyLabel && opts.keepLabel !== true);
+    const shouldRestore = () => (typeof opts.shouldRestore === 'function' ? opts.shouldRestore() : true);
+    if (keyObj) {
+      keyObj.disabled = true;
+      if (typeof keyObj.setAttribute === 'function') keyObj.setAttribute('aria-busy', 'true');
+      if (hasBusyLabel) keyObj.textContent = String(opts.busyLabel);
+    }
+    try {
+      return await fn();
+    } finally {
+      if (keyObj) guardMap.delete(keyObj);
+      if (keyObj && shouldRestore() && (typeof keyObj.isConnected === 'undefined' || keyObj.isConnected)) {
+        keyObj.disabled = prevDisabled;
+        if (prevBusy === null) {
+          if (typeof keyObj.removeAttribute === 'function') keyObj.removeAttribute('aria-busy');
+        } else if (typeof keyObj.setAttribute === 'function') {
+          keyObj.setAttribute('aria-busy', prevBusy);
+        }
+        if (hasBusyLabel) keyObj.textContent = prevText;
+      }
+      if (opts && typeof opts.setLocked === 'function' && shouldRestore()) opts.setLocked(false);
+    }
+  }
+
   function resolveMilestoneBroadcastPreview(milestoneId) {
     const wbsMs = (state.wbs && Array.isArray(state.wbs.milestones))
       ? state.wbs.milestones.find(m => String(m.milestone_id) === String(milestoneId))
@@ -27634,7 +28246,11 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
   async function broadcastMilestone(milestoneId, opts = {}) {
     if (!milestoneId) return;
     if (opts && opts.skipConfirm) {
-      const r = await api(`/api/milestones/${encodeURIComponent(milestoneId)}/broadcast`, { method: 'POST', body: '{}' });
+      const r = await api(`/api/milestones/${encodeURIComponent(milestoneId)}/broadcast`, {
+        method: 'POST',
+        headers: idempotencyHeaders(makeIdempotencyKey()),
+        body: '{}'
+      });
       toast(`목표 공지를 보냈어요 (${r.notified_count || 0}명)`, 'ok');
       await refreshAll();
       return r;
@@ -27661,11 +28277,13 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     `;
     openModal('팀 공지 보내기', bodyHtml, async () => {
       const errEl = document.getElementById('bcastInlineErr');
-      const submitBtn = document.getElementById('btnSubmitModal');
       if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
-      if (submitBtn) submitBtn.disabled = true;
       try {
-        const r = await api(`/api/milestones/${encodeURIComponent(milestoneId)}/broadcast`, { method: 'POST', body: '{}' });
+        const r = await api(`/api/milestones/${encodeURIComponent(milestoneId)}/broadcast`, {
+          method: 'POST',
+          headers: idempotencyHeaders(currentModalIdempotencyKey()),
+          body: '{}'
+        });
         closeModal(true);
         toast(`목표 공지를 보냈어요 (${r.notified_count || 0}명)`, 'ok');
         await refreshAll();
@@ -27676,19 +28294,23 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         } else {
           toast(err.message, 'err');
         }
-      } finally {
-        if (submitBtn) submitBtn.disabled = false;
       }
-    });
+    }, false, null, { submitBusyLabel: '보내는 중…' });
     const submitBtn = document.getElementById('btnSubmitModal');
     if (submitBtn) submitBtn.textContent = '팀 공지 보내기';
   }
 
   async function syncGithub() {
+    if (_syncGithubInFlight) return;
     const pid = activeProjectIdFallback();
     if (!pid) return toast('프로젝트를 선택하세요.', 'err');
+    _syncGithubInFlight = true;
     try {
-      const r = await api(`/api/projects/${encodeURIComponent(pid)}/sync-github`, { method: 'POST', body: '{}' });
+      const r = await api(`/api/projects/${encodeURIComponent(pid)}/sync-github`, {
+        method: 'POST',
+        headers: idempotencyHeaders(makeIdempotencyKey()),
+        body: '{}'
+      });
       const errCount = Array.isArray(r?.errors) ? r.errors.length : 0;
       const syncErr = r?.sync_error ? String(r.sync_error).trim() : '';
       if (r?.ok === false || syncErr) {
@@ -27699,14 +28321,18 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       }
       await refreshAll();
     } catch (err) { toast(err.message, 'err'); }
+    finally { _syncGithubInFlight = false; }
   }
 
   async function createRebaseTask(areaId, areaName) {
+    if (_rebaseInFlightAreas.has(areaId)) return;
     const pid = activeProjectIdFallback();
     const mid = state.milestoneId || state.overview?.milestones?.[0]?.milestone_id || '';
+    _rebaseInFlightAreas.add(areaId);
     try {
       await api('/api/tasks', {
         method: 'POST',
+        headers: idempotencyHeaders(makeIdempotencyKey()),
         body: JSON.stringify({
           project_id: pid, milestone_id: mid || undefined, area_id: areaId,
           title: `[rebase] ${areaName} 브랜치 최신화`, priority: 'P1'
@@ -27715,6 +28341,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       toast('리베이스 할일이 추가됐어요.', 'ok');
       await refreshAll();
     } catch (err) { toast(err.message, 'err'); }
+    finally { _rebaseInFlightAreas.delete(areaId); }
   }
 
   async function rotateDeviceToken(hostId) {
@@ -27741,16 +28368,22 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
 
   async function syncBroker() {
     const btn = document.getElementById('btnBrokerSync');
-    if (btn) btn.disabled = true;
-    try {
-      const r = await api('/api/broker/sync', { method: 'POST', body: '{}' });
-      toast(`브로커 동기화 완료 (컴퓨터 ${r.hosts_synced ?? 0} · 팀원 ${r.members_synced ?? 0} · 총 ${r.total_peers ?? 0}명)`, 'ok');
-      await refreshAll();
-    } catch (err) {
-      toast(err.message, 'err');
-    } finally {
-      if (btn) btn.disabled = false;
-    }
+    const syncKey = (btn && btn.dataset && btn.dataset.idemKey) || makeIdempotencyKey();
+    if (btn && btn.dataset) btn.dataset.idemKey = syncKey;
+    await runWithSubmitGuard(btn, async () => {
+      try {
+        const r = await api('/api/broker/sync', {
+          method: 'POST',
+          headers: idempotencyHeaders(syncKey),
+          body: '{}'
+        });
+        if (btn && btn.dataset) delete btn.dataset.idemKey;
+        toast(`브로커 동기화 완료 (컴퓨터 ${r.hosts_synced ?? 0} · 팀원 ${r.members_synced ?? 0} · 총 ${r.total_peers ?? 0}명)`, 'ok');
+        await refreshAll();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }, { busyLabel: '동기화 중…' });
   }
 
   function openModal(title, bodyHtml, onSubmit, showArchiveBtn = false, onArchive = null, opts = {}) {
@@ -27764,16 +28397,39 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     }
     state._modalCleanup = null;
     state._modalBeforeClose = null;
+    _modalOpenSeq += 1;
+    const openSeq = _modalOpenSeq;
+    _modalSubmitInFlight = false;
+    _modalIdempotencyKey = makeIdempotencyKey();
     state._prevModalFocus = document.activeElement;
     const card = document.querySelector('#modalBackdrop .modal-card');
     if (card) card.classList.toggle('modal-wide', Boolean(opts && opts.wide));
     document.getElementById('modalTitle').textContent = title;
     document.getElementById('modalBody').innerHTML = bodyHtml;
-    state.modalOnSubmit = onSubmit;
     const submitBtn = document.getElementById('btnSubmitModal');
     const cancelBtn = document.getElementById('btnCancelModal');
-    if (submitBtn) { submitBtn.hidden = false; submitBtn.textContent = '저장'; submitBtn.classList.remove('danger'); submitBtn.classList.add('primary'); }
+    if (submitBtn) {
+      submitBtn.hidden = false;
+      submitBtn.disabled = false;
+      submitBtn.removeAttribute('aria-busy');
+      submitBtn.textContent = '저장';
+      submitBtn.classList.remove('danger');
+      submitBtn.classList.add('primary');
+    }
     if (cancelBtn) cancelBtn.textContent = '취소';
+    const busyLabel = (opts && opts.submitBusyLabel !== undefined) ? opts.submitBusyLabel : '저장하는 중…';
+    state.modalOnSubmit = typeof onSubmit === 'function'
+      ? async () => {
+          if (_modalSubmitInFlight) return undefined;
+          return runWithSubmitGuard(submitBtn, onSubmit, {
+            busyLabel,
+            keepLabel: busyLabel === '',
+            isLocked: () => _modalSubmitInFlight,
+            setLocked: v => { _modalSubmitInFlight = v; },
+            shouldRestore: () => _modalOpenSeq === openSeq,
+          });
+        }
+      : null;
     const foot = document.getElementById('modalFoot');
     const oldArch = foot.querySelector('#btnModalArchive');
     if (oldArch) oldArch.remove();
@@ -27784,7 +28440,12 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       b.className = 'btn sm danger';
       b.style.marginRight = 'auto';
       b.textContent = '프로젝트 보관';
-      b.addEventListener('click', onArchive);
+      b.addEventListener('click', () => {
+        runWithSubmitGuard(b, onArchive, {
+          busyLabel: '보관하는 중…',
+          shouldRestore: () => _modalOpenSeq === openSeq,
+        });
+      });
       foot.prepend(b);
     }
     document.getElementById('modalBackdrop').hidden = false;
@@ -27834,6 +28495,13 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     document.getElementById('modalBackdrop').hidden = true;
     document.body.classList.remove('w4-modal-open');
     MobLayerStack.popLayer('modal');
+    _modalSubmitInFlight = false;
+    _modalIdempotencyKey = '';
+    const submitBtn = document.getElementById('btnSubmitModal');
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.removeAttribute('aria-busy');
+    }
     state.modalOnSubmit = null;
     const prev = state._prevModalFocus;
     state._prevModalFocus = null;
@@ -27923,20 +28591,24 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         ci_ready: document.getElementById('mpCi').checked ? 1 : 0,
         ruleset_ready: document.getElementById('mpRule').checked ? 1 : 0
       };
+      const idemHeaders = idempotencyHeaders(currentModalIdempotencyKey());
       if (!isEdit) {
         const pid = document.getElementById('mpId').value.trim();
         if (pid) payload.project_id = pid;
-        await api('/api/projects', { method: 'POST', body: JSON.stringify(payload) });
+        await api('/api/projects', { method: 'POST', headers: idemHeaders, body: JSON.stringify(payload) });
         toast('프로젝트가 등록되었습니다.', 'ok');
       } else {
-        await api(`/api/projects/${encodeURIComponent(proj.project_id)}`, { method: 'PATCH', body: JSON.stringify(payload) });
+        await api(`/api/projects/${encodeURIComponent(proj.project_id)}`, { method: 'PATCH', headers: idemHeaders, body: JSON.stringify(payload) });
         toast('프로젝트 정보가 수정되었습니다.', 'ok');
       }
       closeModal(true);
       await refreshAll();
     }, isEdit, async () => {
       if (!confirm(`${proj.project_id} 프로젝트를 보관하시겠습니까?`)) return;
-      await api(`/api/projects/${encodeURIComponent(proj.project_id)}`, { method: 'DELETE' });
+      await api(`/api/projects/${encodeURIComponent(proj.project_id)}`, {
+        method: 'DELETE',
+        headers: idempotencyHeaders(`${currentModalIdempotencyKey()}-archive`),
+      });
       toast('프로젝트가 보관되었습니다.', 'ok');
       if (state.projectId === proj.project_id) state.projectId = '';
       closeModal(true);
@@ -27979,6 +28651,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     `, async () => {
       await api('/api/milestones', {
         method: 'POST',
+        headers: idempotencyHeaders(currentModalIdempotencyKey()),
         body: JSON.stringify({
           project_id: pid,
           milestone_id: document.getElementById('mmId').value.trim() || undefined,
@@ -28061,6 +28734,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       }
       await api('/api/tasks', {
         method: 'POST',
+        headers: idempotencyHeaders(currentModalIdempotencyKey()),
         body: JSON.stringify(taskBody)
       });
       toast('할일이 추가됐어요.', 'ok');
@@ -28090,6 +28764,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       const globs = document.getElementById('maGlobs').value.split(',').map(s => s.trim()).filter(Boolean);
       await api('/api/areas', {
         method: 'POST',
+        headers: idempotencyHeaders(currentModalIdempotencyKey()),
         body: JSON.stringify({
           project_id: pid,
           name: document.getElementById('maName').value.trim(),
@@ -28128,6 +28803,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     `, async () => {
       await api('/api/threads', {
         method: 'POST',
+        headers: idempotencyHeaders(currentModalIdempotencyKey()),
         body: JSON.stringify({
           project_id: pid,
           title: document.getElementById('mthTitle').value.trim(),
@@ -28745,50 +29421,50 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       });
     });
 
+    let mcpIdemKey = makeIdempotencyKey();
     document.getElementById('btnIssueMcpToken').addEventListener('click', async () => {
       const btn = document.getElementById('btnIssueMcpToken');
       const displayName = document.getElementById('onbMcpDisplayName').value.trim();
       const teamdUrl = document.getElementById('onbMcpTeamdUrl').value.trim();
       setInlineStatus('onbMcpStatus', '', '');
-      btn.disabled = true;
-      btn.setAttribute('aria-busy', 'true');
-      try {
-        const r = await api('/api/devices/mcp-token', {
-          method: 'POST',
-          body: JSON.stringify({
-            display_name: displayName || undefined,
-            teamd_url: teamdUrl || undefined
-          })
-        });
-        mcpIssued = r || {};
-        tokenIssuedUncopied = true;
-        stepState.named = true;
-        stepState.issued = true;
-        stepState.copied = false;
-        stepState.connected = false;
-        syncStepper();
-        const hostEl = document.getElementById('onbMcpHostLabel');
-        if (hostEl) hostEl.textContent = r.host_id ? `Host ID: ${r.host_id}` : '';
-        renderMcpToolChips(r.tools);
-        syncMcpSnippetView();
-        const epEl = document.getElementById('onbMcpEndpoint');
-        if (epEl) epEl.textContent = r.mcp_url ? `Endpoint: ${r.mcp_url}` : '';
-        const fpEl = document.getElementById('onbMcpFingerprint');
-        if (fpEl) fpEl.textContent = await formatCodeFingerprint(r.token || '', r.mcp_url || teamdUrl || defaultTeamdUrl);
-        const curlEl = document.getElementById('onbMcpCurlProbe');
-        if (curlEl) curlEl.textContent = (r.snippets && r.snippets.curl_probe) ? r.snippets.curl_probe : '';
-        document.getElementById('onbMcpResultBox').hidden = false;
-        startFirstConnectionWatch(r.host_id || '');
-        toast('무설치 MCP 키와 1줄 설정이 생성되었습니다.', 'ok');
-        refreshAll().catch(() => {});
-      } catch (err) {
-        const msg = (err && err.message) ? err.message : 'MCP 키 발급에 실패했습니다.';
-        setInlineStatus('onbMcpStatus', msg, 'err');
-        toast(msg, 'err');
-      } finally {
-        btn.disabled = false;
-        btn.removeAttribute('aria-busy');
-      }
+      await runWithSubmitGuard(btn, async () => {
+        try {
+          const r = await api('/api/devices/mcp-token', {
+            method: 'POST',
+            headers: idempotencyHeaders(mcpIdemKey),
+            body: JSON.stringify({
+              display_name: displayName || undefined,
+              teamd_url: teamdUrl || undefined
+            })
+          });
+          mcpIdemKey = makeIdempotencyKey();
+          mcpIssued = r || {};
+          tokenIssuedUncopied = true;
+          stepState.named = true;
+          stepState.issued = true;
+          stepState.copied = false;
+          stepState.connected = false;
+          syncStepper();
+          const hostEl = document.getElementById('onbMcpHostLabel');
+          if (hostEl) hostEl.textContent = r.host_id ? `Host ID: ${r.host_id}` : '';
+          renderMcpToolChips(r.tools);
+          syncMcpSnippetView();
+          const epEl = document.getElementById('onbMcpEndpoint');
+          if (epEl) epEl.textContent = r.mcp_url ? `Endpoint: ${r.mcp_url}` : '';
+          const fpEl = document.getElementById('onbMcpFingerprint');
+          if (fpEl) fpEl.textContent = await formatCodeFingerprint(r.token || '', r.mcp_url || teamdUrl || defaultTeamdUrl);
+          const curlEl = document.getElementById('onbMcpCurlProbe');
+          if (curlEl) curlEl.textContent = (r.snippets && r.snippets.curl_probe) ? r.snippets.curl_probe : '';
+          document.getElementById('onbMcpResultBox').hidden = false;
+          startFirstConnectionWatch(r.host_id || '');
+          toast('무설치 MCP 키와 1줄 설정이 생성되었습니다.', 'ok');
+          refreshAll().catch(() => {});
+        } catch (err) {
+          const msg = (err && err.message) ? err.message : 'MCP 키 발급에 실패했습니다.';
+          setInlineStatus('onbMcpStatus', msg, 'err');
+          toast(msg, 'err');
+        }
+      }, { busyLabel: '발급하는 중…' });
     });
 
     document.getElementById('onbMcpTeamdUrl')?.addEventListener('input', e => {
@@ -28874,49 +29550,49 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       copyWithFeedback(document.getElementById('onbRelayFlagsCode')?.textContent, e.currentTarget, copyLive, 'Blind E2EE Relay 환경변수가 복사되었습니다.');
     });
 
+    let enrollIdemKey = makeIdempotencyKey();
     document.getElementById('btnIssueEnrollToken').addEventListener('click', async () => {
       const btn = document.getElementById('btnIssueEnrollToken');
       const displayName = document.getElementById('onbDisplayName').value.trim();
       const teamdUrl = document.getElementById('onbTeamdUrl').value.trim();
       setInlineStatus('onbInstallerStatus', '', '');
-      btn.disabled = true;
-      btn.setAttribute('aria-busy', 'true');
-      try {
-        const r = await api('/api/devices/enroll-token', {
-          method: 'POST',
-          body: JSON.stringify({
-            os: selectedOs,
-            display_name: displayName || undefined,
-            teamd_url: teamdUrl || undefined
-          })
-        });
-        tokenIssuedUncopied = true;
-        stepState.named = true;
-        stepState.issued = true;
-        stepState.copied = false;
-        stepState.connected = false;
-        syncStepper();
-        document.getElementById('onbCodeLabel').textContent = r.code ? `코드: ${r.code}` : '';
-        const dl = document.getElementById('onbDownloadLink');
-        dl.href = `${API_BASE}${r.installer_url}`;
-        document.getElementById('onbOneLiner').textContent = r.one_liner || '';
-        const fragParams = new URLSearchParams({ os: selectedOs, c: r.code || '', u: teamdUrl || defaultTeamdUrl });
-        const fragUrl = `${location.origin}${location.pathname}#enroll=${encodeURIComponent(fragParams.toString())}`;
-        const fragEl = document.getElementById('onbFragLink');
-        if (fragEl) fragEl.textContent = fragUrl;
-        const fpEl = document.getElementById('onbFingerprint');
-        if (fpEl) fpEl.textContent = await formatCodeFingerprint(r.code || '', teamdUrl || defaultTeamdUrl);
-        document.getElementById('onbResultBox').hidden = false;
-        startFirstConnectionWatch('');
-        toast('1회용 연결 코드가 발급되었습니다.', 'ok');
-      } catch (err) {
-        const msg = (err && err.message) ? err.message : '연결 코드 발급에 실패했습니다.';
-        setInlineStatus('onbInstallerStatus', msg, 'err');
-        toast(msg, 'err');
-      } finally {
-        btn.disabled = false;
-        btn.removeAttribute('aria-busy');
-      }
+      await runWithSubmitGuard(btn, async () => {
+        try {
+          const r = await api('/api/devices/enroll-token', {
+            method: 'POST',
+            headers: idempotencyHeaders(enrollIdemKey),
+            body: JSON.stringify({
+              os: selectedOs,
+              display_name: displayName || undefined,
+              teamd_url: teamdUrl || undefined
+            })
+          });
+          enrollIdemKey = makeIdempotencyKey();
+          tokenIssuedUncopied = true;
+          stepState.named = true;
+          stepState.issued = true;
+          stepState.copied = false;
+          stepState.connected = false;
+          syncStepper();
+          document.getElementById('onbCodeLabel').textContent = r.code ? `코드: ${r.code}` : '';
+          const dl = document.getElementById('onbDownloadLink');
+          dl.href = `${API_BASE}${r.installer_url}`;
+          document.getElementById('onbOneLiner').textContent = r.one_liner || '';
+          const fragParams = new URLSearchParams({ os: selectedOs, c: r.code || '', u: teamdUrl || defaultTeamdUrl });
+          const fragUrl = `${location.origin}${location.pathname}#enroll=${encodeURIComponent(fragParams.toString())}`;
+          const fragEl = document.getElementById('onbFragLink');
+          if (fragEl) fragEl.textContent = fragUrl;
+          const fpEl = document.getElementById('onbFingerprint');
+          if (fpEl) fpEl.textContent = await formatCodeFingerprint(r.code || '', teamdUrl || defaultTeamdUrl);
+          document.getElementById('onbResultBox').hidden = false;
+          startFirstConnectionWatch('');
+          toast('1회용 연결 코드가 발급되었습니다.', 'ok');
+        } catch (err) {
+          const msg = (err && err.message) ? err.message : '연결 코드 발급에 실패했습니다.';
+          setInlineStatus('onbInstallerStatus', msg, 'err');
+          toast(msg, 'err');
+        }
+      }, { busyLabel: '발급하는 중…' });
     });
 
     document.getElementById('onbDownloadLink')?.addEventListener('click', () => markTokenCopied());
@@ -28935,7 +29611,9 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       copyWithFeedback(document.getElementById('onbFingerprint')?.textContent, e.currentTarget, copyLive, '연결 코드 SHA-256 지문이 복사되었습니다.');
     });
 
-    document.getElementById('btnManualDeviceAdd').addEventListener('click', async () => {
+    let manualDevIdemKey = makeIdempotencyKey();
+    document.getElementById('btnManualDeviceAdd').addEventListener('click', async e => {
+      const btn = e.currentTarget;
       const hostId = document.getElementById('mdHost').value.trim();
       const displayName = document.getElementById('mdName').value.trim();
       const tailscaleIp = document.getElementById('mdIp').value.trim();
@@ -28944,24 +29622,28 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         return toast('Host ID와 표시명을 입력하세요.', 'err');
       }
       setInlineStatus('onbInstallerStatus', '', '');
-      try {
-        const r = await api('/api/devices', {
-          method: 'POST',
-          body: JSON.stringify({
-            host_id: hostId,
-            display_name: displayName,
-            tailscale_ip: tailscaleIp || undefined
-          })
-        });
-        tokenIssuedUncopied = false;
-        closeModal(true);
-        showTokenModal(r.host_id, r.token);
-        await refreshAll();
-      } catch (err) {
-        const msg = (err && err.message) ? err.message : '수동 등록에 실패했습니다.';
-        setInlineStatus('onbInstallerStatus', msg, 'err');
-        toast(msg, 'err');
-      }
+      await runWithSubmitGuard(btn, async () => {
+        try {
+          const r = await api('/api/devices', {
+            method: 'POST',
+            headers: idempotencyHeaders(manualDevIdemKey),
+            body: JSON.stringify({
+              host_id: hostId,
+              display_name: displayName,
+              tailscale_ip: tailscaleIp || undefined
+            })
+          });
+          manualDevIdemKey = makeIdempotencyKey();
+          tokenIssuedUncopied = false;
+          closeModal(true);
+          showTokenModal(r.host_id, r.token);
+          await refreshAll();
+        } catch (err) {
+          const msg = (err && err.message) ? err.message : '수동 등록에 실패했습니다.';
+          setInlineStatus('onbInstallerStatus', msg, 'err');
+          toast(msg, 'err');
+        }
+      }, { busyLabel: '등록하는 중…' });
     });
 
     if (tabMcp) tabMcp.focus();
@@ -29166,7 +29848,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           </div>
           <div class="guide-card">
             <div class="guide-card-head"><b>3. 시작하기 홈 위저드</b><span class="badge cyan">5단계 가이드</span></div>
-            <p>역할별 추천 체크리스트, 한 줄 할일 초안 작성기, 6종 시작 틀을 한 화면에서 진행해요.</p>
+            <p>역할별 추천 체크리스트와 한 줄 할일 초안 작성기를 한 화면에서 진행해요.</p>
             <button type="button" class="btn sm" id="btnGuideGoOnb">✦ 시작하기 홈 열기</button>
           </div>
           <div class="guide-card">
@@ -29344,7 +30026,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         <button type="button" class="btn sm" id="btnTokReveal" aria-pressed="false">원문 보기</button>
         <button type="button" class="btn sm primary" id="btnTokCopy">토큰 복사</button>
       </div>
-    `, () => { closeModal(); });
+    `, () => { closeModal(); }, false, null, { submitBusyLabel: '' });
     const subBtn = document.getElementById('btnSubmitModal');
     if (subBtn) subBtn.textContent = '확인';
     let revealed = false;
@@ -29518,44 +30200,43 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     if (!username || !password) return;
 
     if (errBox) errBox.hidden = true;
-    if (btn) { btn.disabled = true; btn.textContent = '로그인 중...'; }
-    try {
-      const res = await fetch(`${API_BASE}/api/auth/login`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        let msg = data.error || `로그인 실패 (HTTP ${res.status})`;
-        if (res.status === 401) msg = '아이디 또는 비밀번호가 올바르지 않습니다.';
-        else if (res.status === 429) msg = '로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요.';
+    await runWithSubmitGuard(btn, async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/auth/login`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          let msg = data.error || `로그인 실패 (HTTP ${res.status})`;
+          if (res.status === 401) msg = '아이디 또는 비밀번호가 올바르지 않습니다.';
+          else if (res.status === 429) msg = '로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요.';
+          if (errBox) {
+            errBox.textContent = msg;
+            errBox.hidden = false;
+          }
+          if (pInp) { pInp.setAttribute('aria-invalid', 'true'); pInp.setAttribute('aria-describedby', 'authErrorBox'); }
+          return;
+        }
+        if (pInp) { pInp.value = ''; pInp.removeAttribute('aria-invalid'); pInp.removeAttribute('aria-describedby'); }
+        if (uInp) { uInp.removeAttribute('aria-invalid'); uInp.removeAttribute('aria-describedby'); }
+        await checkAuth();
+        if (state.auth.authenticated || state.auth.auth_mode === 'none') {
+          hideAuthOverlay();
+          updateAuthUi();
+          await refreshAll();
+          connectSse();
+          await applyPendingEnroll();
+        }
+      } catch (err) {
         if (errBox) {
-          errBox.textContent = msg;
+          errBox.textContent = `서버 연결 오류: ${err.message}`;
           errBox.hidden = false;
         }
-        if (pInp) { pInp.setAttribute('aria-invalid', 'true'); pInp.setAttribute('aria-describedby', 'authErrorBox'); }
-        return;
       }
-      if (pInp) { pInp.value = ''; pInp.removeAttribute('aria-invalid'); pInp.removeAttribute('aria-describedby'); }
-      if (uInp) { uInp.removeAttribute('aria-invalid'); uInp.removeAttribute('aria-describedby'); }
-      await checkAuth();
-      if (state.auth.authenticated || state.auth.auth_mode === 'none') {
-        hideAuthOverlay();
-        updateAuthUi();
-        await refreshAll();
-        connectSse();
-        await applyPendingEnroll();
-      }
-    } catch (err) {
-      if (errBox) {
-        errBox.textContent = `서버 연결 오류: ${err.message}`;
-        errBox.hidden = false;
-      }
-    } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '로그인'; }
-    }
+    }, { busyLabel: '로그인 중…' });
   }
 
   async function recheckCloudflareAuth() {
@@ -29977,12 +30658,12 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     return /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code) ? code : null;
   }
 
-  async function accessCall(method, url, body) {
+  async function accessCall(method, url, body, extraHeaders) {
     try {
       const res = await fetch(`${API_BASE}${url}`, {
         method,
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(extraHeaders || {}) },
         body: body === undefined ? undefined : JSON.stringify(body)
       });
       const text = await res.text();
@@ -30034,8 +30715,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       return;
     }
     showPairError('');
-    if (btn) { btn.disabled = true; btn.textContent = '확인 중...'; }
-    try {
+    await runWithSubmitGuard(btn, async () => {
       const r = await accessExchange(code, lab ? lab.value : '');
       if (!r.ok) {
         showPairError(accessErrorMessage(r, '페어링 로그인에 실패했습니다.'));
@@ -30052,9 +30732,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       } else {
         showPairError('로그인 세션을 확인하지 못했습니다. 다시 시도하세요.');
       }
-    } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '코드로 로그인'; }
-    }
+    }, { busyLabel: '확인 중…' });
   }
 
   // 부팅 시 #pair= 코드가 있을 때만 교환 호출 (없으면 /api/access/* 는 절대 호출하지 않음)
@@ -30144,16 +30822,18 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     const lab = document.getElementById('accPairLabelInput');
     const err = document.getElementById('accPairError');
     if (err) { err.hidden = true; err.textContent = ''; }
-    if (btn) btn.disabled = true;
-    try {
+    const pairKey = (btn && btn.dataset && btn.dataset.idemKey) || currentModalIdempotencyKey();
+    if (btn && btn.dataset) btn.dataset.idemKey = pairKey;
+    await runWithSubmitGuard(btn, async () => {
       const label = lab ? lab.value.trim() : '';
-      const r = await accessCall('POST', '/api/access/pair', label ? { label } : {});
+      const r = await accessCall('POST', '/api/access/pair', label ? { label } : {}, idempotencyHeaders(pairKey));
       if (!r.ok || !r.data.code) {
         const msg = accessErrorMessage(r, '페어링 코드를 발급하지 못했습니다.');
         if (err) { err.textContent = msg; err.hidden = false; }
         accessLive(msg);
         return;
       }
+      if (btn && btn.dataset) btn.dataset.idemKey = makeIdempotencyKey();
       const ttl = Number(r.data.ttl_sec) > 0 ? Number(r.data.ttl_sec) : 600;
       const expMs = accTimeMs(r.data.expires_at) || (Date.now() + ttl * 1000);
       const code = normalizePairCode(r.data.code);
@@ -30165,9 +30845,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       };
       renderAccessPair();
       accessLive('1회용 QR과 코드가 발급되었습니다. 10분 안에 사용하세요.');
-    } finally {
-      if (btn) btn.disabled = false;
-    }
+    }, { busyLabel: '발급하는 중…' });
   }
 
   function renderAccessCreds() {
@@ -30780,7 +31458,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       );
       // 1b. 도움말 · 온보딩 · 자가 진단 (ONB-R07/R09)
       catalog.push(
-        { id: 'act:onboarding', group: '도움말 · 온보딩 · 자가 진단', icon: 'sparkle', title: '시작하기 / 온보딩 홈 열기', sub: '역할 위저드 · 준비 상태 · 5단계 체크리스트 · 6종 템플릿', kbd: '', run: () => openOnboardingHome() },
+        { id: 'act:onboarding', group: '도움말 · 온보딩 · 자가 진단', icon: 'sparkle', title: '시작하기 / 온보딩 홈 열기', sub: '역할 위저드 · 준비 상태 · 5단계 체크리스트', kbd: '', run: () => openOnboardingHome() },
         { id: 'act:guide-quick', group: '도움말 · 온보딩 · 자가 진단', icon: 'book', title: '인앱 빠른 매뉴얼 (5분 시작)', sub: '5분 빠른 시작 · MCP 비교표 · 핵심 용어 · 자가 진단', kbd: '', run: () => openGuideModal('quickstart') },
         { id: 'act:guide-doctor', group: '도움말 · 온보딩 · 자가 진단', icon: 'stethoscope', title: '자가 진단 Doctor 실행', sub: 'API/SSE/인증/릴레이/장치 7종 점검 및 마스킹 리포트 복사', kbd: '', run: () => openGuideModal('doctor') },
         { id: 'act:add-dev', group: '도움말 · 온보딩 · 자가 진단', icon: 'plug', title: '새 에이전트 MCP 연결', sub: '5종 무설치 MCP 프리셋 · 실시간 연결 점검 · 리포터 온보딩', kbd: 'D', run: () => openAddDeviceModal() },
@@ -31061,6 +31739,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       renderCommandPaletteList(e.target.value);
     });
     document.getElementById('cmdInput')?.addEventListener('keydown', e => {
+      if (isImeComposing(e)) return;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         if (cmdItems.length) { cmdActiveIdx = (cmdActiveIdx + 1) % cmdItems.length; updateCmdSelectionHighlight(); }
@@ -31077,6 +31756,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     });
 
     window.addEventListener('keydown', e => {
+      if (isImeComposing(e)) return;
       const authOv = document.getElementById('authOverlay');
       if (authOv && !authOv.hidden) return;
       const cmdBd = document.getElementById('cmdBackdrop');
@@ -31433,6 +32113,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         toast('인스펙터 너비가 기본값으로 복원되었습니다.', 'ok');
       });
       resizerEl.addEventListener('keydown', e => {
+        if (isImeComposing(e)) return;
         const cur = Math.round(inspEl.getBoundingClientRect().width || 410);
         let next = null;
         if (e.key === 'ArrowLeft') next = Math.min(560, cur + 16);
@@ -31472,7 +32153,6 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       state.obRole = 'solo';
       state.obExpandedStep = null;
       state.obStepGuideOpen = null;
-      state.obTplCat = '인기';
       state.obDraftText = '';
       state.deviceTableOpen = false;
       state.topoPairLinks = true;
@@ -31558,6 +32238,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     const getVisibleFolderTabs = () => folderTabs.filter(t => !t.classList.contains('ft-work-hidden'));
     folderTabs.forEach(tab => {
       tab.addEventListener('keydown', e => {
+        if (isImeComposing(e)) return;
         const visTabs = getVisibleFolderTabs();
         if (!visTabs.length) return;
         const curIdx = visTabs.indexOf(tab);
@@ -31579,6 +32260,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       const box = document.getElementById(containerId);
       if (!box) return;
       box.addEventListener('keydown', e => {
+        if (isImeComposing(e)) return;
         if (e.key !== 'Tab') return;
         const isClosed = box.hidden
           || box.getAttribute('aria-hidden') === 'true'
@@ -31745,6 +32427,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     // R03-04: 모바일 FAB & 스피드 다이얼 (키보드 화살표 탐색 + 포커스 복구)
     document.getElementById('mobFab')?.addEventListener('click', toggleMobFabMenu);
     document.getElementById('mobFabMenu')?.addEventListener('keydown', e => {
+      if (isImeComposing(e)) return;
       const menu = e.currentTarget;
       const items = Array.from(menu.querySelectorAll('.mob-fab-item')).filter(el => !el.disabled && el.offsetParent !== null);
       if (!items.length) return;

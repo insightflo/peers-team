@@ -201,7 +201,72 @@
     return null;
   }
 
-  function taskCardHtml(t) {
+  function tasksSafeSortOrder(t) {
+    const raw = t && t.sort_order;
+    if (raw === null || raw === undefined || raw === '') return 0;
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.trunc(n) : 0;
+  }
+
+  function tasksPickupPrioRank(p) {
+    const key = String(p || 'P1').toUpperCase();
+    return ({ P0: 0, P1: 1, P2: 2 }[key] ?? 9);
+  }
+
+  function tasksNormPriority(p) {
+    const key = String(p || 'P1').toUpperCase();
+    return (key === 'P0' || key === 'P1' || key === 'P2') ? key : 'P1';
+  }
+
+  // Match backend pickup order: claim.rs next_tasks sorts by priority, stable over list_tasks (sort_order ASC, created_at ASC)
+  function tasksPickupCompare(a, b) {
+    const pDiff = tasksPickupPrioRank(a.priority) - tasksPickupPrioRank(b.priority);
+    if (pDiff) return pDiff;
+    const sDiff = tasksSafeSortOrder(a) - tasksSafeSortOrder(b);
+    if (sDiff) return sDiff;
+    return (Number(a.created_at) || 0) - (Number(b.created_at) || 0);
+  }
+
+  async function tasksReorderQueued(orderedTasks, movedTaskId, toIdx) {
+    if (!Array.isArray(orderedTasks) || orderedTasks.length < 2) return;
+    const fromIdx = orderedTasks.findIndex(t => t && t.task_id === movedTaskId);
+    if (fromIdx < 0 || toIdx < 0 || toIdx >= orderedTasks.length || fromIdx === toIdx) return;
+    const nextOrder = orderedTasks.slice();
+    const [moved] = nextOrder.splice(fromIdx, 1);
+    nextOrder.splice(toIdx, 0, moved);
+    const oldPrio = tasksNormPriority(moved.priority);
+    let newPrio = oldPrio;
+    const prev = nextOrder[toIdx - 1];
+    const next = nextOrder[toIdx + 1];
+    if (prev && tasksPickupPrioRank(newPrio) < tasksPickupPrioRank(prev.priority)) {
+      newPrio = tasksNormPriority(prev.priority);
+    }
+    if (next && tasksPickupPrioRank(newPrio) > tasksPickupPrioRank(next.priority)) {
+      newPrio = tasksNormPriority(next.priority);
+    }
+    try {
+      for (let i = 0; i < nextOrder.length; i++) {
+        const item = nextOrder[i];
+        const wantedSort = (i + 1) * 10;
+        const patch = {};
+        if (tasksSafeSortOrder(item) !== wantedSort) patch.sort_order = wantedSort;
+        if (item.task_id === movedTaskId && newPrio !== oldPrio) patch.priority = newPrio;
+        if (Object.keys(patch).length > 0) {
+          await api(`/api/tasks/${encodeURIComponent(item.task_id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(patch)
+          });
+        }
+      }
+      const prioNote = newPrio !== oldPrio ? ` · 중요도 ${newPrio}로 바꿈` : '';
+      toast(`가져갈 순서를 ${toIdx + 1}번째로 바꿨어요${prioNote}`, 'ok');
+      await refreshAll();
+    } catch (err) {
+      toast(err.message || '순서를 바꾸지 못했어요.', 'err');
+    }
+  }
+
+  function taskCardHtml(t, cardOpts = null) {
     const inspOpen = isMobileViewport()
       ? Boolean(document.getElementById('rightInspector')?.classList.contains('mob-open'))
       : Boolean(state.desktopInspOpen);
@@ -210,6 +275,9 @@
     const prefs = loadTaskBoardPrefs();
     const isOneWay = t.merge_danger_door === 'one-way' || t.priority === 'P0';
     const nextSt = nextQuickStatus(t.status);
+    const canCancelCard = t.status !== 'cancelled' && !isTaskProgressDoneStatus(t.status);
+    const pickupOrder = (cardOpts && Number.isInteger(cardOpts.pickupIndex)) ? cardOpts.pickupIndex : null;
+    const pickupTotal = (cardOpts && Number.isInteger(cardOpts.pickupTotal)) ? cardOpts.pickupTotal : 0;
     const uxiCtx = [];
     if (t.spec_path || t.spec_url) uxiCtx.push({ icon: 'file', text: '설계' });
     if (t.issue_number) uxiCtx.push({ icon: '', text: `#${t.issue_number}` });
@@ -222,7 +290,7 @@
       ? refHtml({ kind: 'pr', id: String(t.pr_number), label: `PR #${t.pr_number}`, cls: 'badge cyan tc-id', title: `PR #${t.pr_number} 상세 열기` })
       : '';
     return `
-      <div class="task-card ${isSel ? 'selected' : ''} ${isChecked ? 'is-checked' : ''} ${prefs.compact ? 'compact-card' : ''}" data-task-id="${esc(t.task_id)}" data-ref="task:${esc(t.task_id)}" draggable="true">
+      <div class="task-card ${isSel ? 'selected' : ''} ${isChecked ? 'is-checked' : ''} ${prefs.compact ? 'compact-card' : ''}" data-task-id="${esc(t.task_id)}" data-ref="task:${esc(t.task_id)}"${pickupOrder !== null ? ` data-pickup-idx="${pickupOrder}"` : ''} draggable="true">
         ${nextSt ? `<div class="tc-hover-bar">
           <button type="button" class="tc-qbtn" data-tc-adv="${esc(t.task_id)}" data-tc-next="${esc(nextSt)}" title="다음 단계(${esc(tasksStatusLabel(nextSt))})로 옮기기" aria-label="다음 단계로 옮기기">→</button>
         </div>` : ''}
@@ -231,6 +299,7 @@
             <label class="tc-chk-wrap" onclick="event.stopPropagation()">
               <input type="checkbox" class="tc-chk" data-tc-chk="${esc(t.task_id)}" ${isChecked ? 'checked' : ''} aria-label="${esc(t.title)} 선택">
             </label>
+            ${pickupOrder !== null ? `<span class="badge cyan tabular-nums" title="에이전트가 가져갈 순서 ${pickupOrder + 1}번째" aria-label="가져갈 순서 ${pickupOrder + 1}번째">${pickupOrder + 1}</span>` : ''}
             ${areaColorBadge(t.area_name || t.area_id)}
             ${isOneWay ? `<span class="badge danger" title="중요 / P0">꼭 확인</span>` : `<span class="badge">${esc(t.priority || 'P1')}</span>`}
             ${isLateCard ? `<span class="badge warn">늦음</span>` : ''}
@@ -245,8 +314,10 @@
         <div class="tc-foot">
           <span class="mono soft tc-assignee">${uxiAssigneeHtml}</span>
           <span class="tc-actions ${isBlockedCard ? 'w2-blocked-acts' : ''}">
+            ${pickupOrder !== null && pickupTotal > 1 ? `<button type="button" class="btn xs ghost" data-tc-qmove="up" data-task-id="${esc(t.task_id)}" ${pickupOrder === 0 ? 'disabled' : ''} title="위로 올리기" aria-label="${esc(t.title)} 위로 올리기" style="padding:0 5px">↑</button><button type="button" class="btn xs ghost" data-tc-qmove="dn" data-task-id="${esc(t.task_id)}" ${pickupOrder === pickupTotal - 1 ? 'disabled' : ''} title="아래로 내리기" aria-label="${esc(t.title)} 아래로 내리기" style="padding:0 5px">↓</button>` : ''}
             ${isBlockedCard ? `<button type="button" class="tc-blockreason-btn" data-tc-blockreason="${esc(t.task_id)}" title="이력에서 막힌 까닭 확인" aria-label="${esc(t.title)} 막힌 까닭 보기">까닭 보기</button>` : ''}
             ${isBlockedCard && nextSt ? `<button type="button" class="tc-unblock-btn" data-tc-adv="${esc(t.task_id)}" data-tc-next="${esc(nextSt)}" title="막힘 풀고 ${esc(tasksStatusLabel(nextSt))} 단계로 옮기기" aria-label="${esc(t.title)} 막힘 풀기">풀기 →</button>` : ''}
+            ${canCancelCard ? `<button type="button" class="btn xs ghost" data-tc-cancel="${esc(t.task_id)}" title="안 하기로 표시" aria-label="${esc(t.title)} 안 하기로" style="padding:0 6px">안 하기로</button>` : ''}
             <button type="button" class="tc-move-btn" data-tc-move="${esc(t.task_id)}" aria-label="${esc(t.title)} 상태 바꾸기">상태 바꾸기</button>
           </span>
         </div>
@@ -520,9 +591,10 @@
           return `<button type="button" class="mob-kanban-pill ${idx === 0 ? 'active' : ''}" data-mob-kcol="${c.key}" role="tab" aria-selected="${idx === 0 ? 'true' : 'false'}">${c.short} <span class="mono tabular-nums">${cnt}</span>${c.key === 'done' && cancelledItems.length > 0 ? ` <span class="muted tabular-nums">· 취소 ${cancelledItems.length}</span>` : ''}</button>`;
         }).join('')}
       </div>`;
+      const queuedOrdered = tasks.filter(t => cols[0].match(t.status)).slice().sort(tasksPickupCompare);
       const colDot = { queued: '', running: 'ok pulse', verifying: 'cyan', blocked: 'danger', done: 'ok' };
       bodyHtml = `${mobPillsHtml}<div class="kanban-cols-5" id="kanbanColsWrap" style="${prefs.hideEmpty ? 'display:flex;gap:10px;align-items:stretch' : ''}">${cols.map(c => {
-        const items = tasks.filter(t => c.match(t.status));
+        const items = c.key === 'queued' ? queuedOrdered : tasks.filter(t => c.match(t.status));
         const hasVisibleCancelled = c.key === 'done' && cancelledItems.length > 0;
         const limit = Number(prefs.wip[c.key] || 0);
         const overWip = limit > 0 && items.length > limit;
@@ -545,12 +617,13 @@
               </span>
             </div>
             <div class="kanban-col-body">
-              ${items.length ? items.map(taskCardHtml).join('') : (hasVisibleCancelled ? '' : `
+              ${c.key === 'queued' && items.length > 0 ? `<div class="muted" style="font-size:11px;padding:0 2px 4px">위에서부터 에이전트가 가져가요 · 끌거나 ↑↓로 바꾸기</div>` : ''}
+              ${items.length ? (c.key === 'queued' ? items.map((t, i) => taskCardHtml(t, { pickupIndex: i, pickupTotal: items.length })).join('') : items.map(t => taskCardHtml(t)).join('')) : (hasVisibleCancelled ? '' : `
                 <div class="kanban-empty-col">
                   <span>항목 없음</span>
                   <button type="button" class="btn sm" data-col-add-task="${c.key}" style="width:100%">+ 이 상태에 할일 추가</button>
                 </div>`)}
-              ${hasVisibleCancelled ? `<div class="muted tabular-nums" style="font-size:11px;margin-top:6px;padding-top:6px;border-top:1px dashed var(--line)">취소 ${cancelledItems.length}</div>${cancelledItems.map(taskCardHtml).join('')}` : ''}
+              ${hasVisibleCancelled ? `<div class="muted tabular-nums" style="font-size:11px;margin-top:6px;padding-top:6px;border-top:1px dashed var(--line)">취소 ${cancelledItems.length}</div>${cancelledItems.map(t => taskCardHtml(t)).join('')}` : ''}
               ${c.key === 'queued' ? `
                 <form class="kanban-quick-add ${state.mobQuickAddOpen ? '' : 'mob-qadd-hidden'}" id="kanbanQuickAddForm">
                   <input id="kanbanQuickAddInp" type="text" placeholder="+ 새 할일 추가..." autocomplete="off">
@@ -1009,12 +1082,18 @@
       });
     }));
 
-    // 인라인 빠른 과제 추가 (승인된 area_id 자동 바인딩)
+    // 인라인 빠른 과제 추가 (승인된 area_id 자동 바인딩, 목표는 현재 필터가 있을 때만 지정)
+    el.querySelector('#kanbanQuickAddInp')?.addEventListener('keydown', ev => {
+      const ime = (typeof isImeComposing === "function") ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+      if (ime && ev.key === 'Enter') ev.preventDefault();
+    });
     el.querySelector('#kanbanQuickAddForm')?.addEventListener('submit', async e => {
       e.preventDefault();
+      const form = e.currentTarget;
       const inp = el.querySelector('#kanbanQuickAddInp');
+      const btn = form?.querySelector('button[type="submit"]');
       const title = (inp?.value || '').trim();
-      if (!title) return;
+      if (!title || form?.dataset.inFlight === '1') return;
       const pid = activeProjectIdFallback();
       const projAreas = (state.areas || []).filter(a => !pid || a.project_id === pid);
       const areaId = (f.area && projAreas.some(a => a.area_id === f.area && a.approved_by))
@@ -1035,21 +1114,33 @@
         }
         return;
       }
-      try {
-        await api('/api/tasks', {
-          method: 'POST',
-          body: JSON.stringify({
-            project_id: pid,
-            milestone_id: state.milestoneId || (state.overview?.milestones?.[0]?.milestone_id || ''),
-            area_id: areaId,
-            title,
-            priority: 'P1',
-          }),
-        });
-        inp.value = '';
-        toast(`할일 "${title}" 추가됨`, 'ok');
-        await refreshAll();
-      } catch (err) { toast(err.message, 'err'); }
+      const targetMsId = state.milestoneId ? String(state.milestoneId).trim() : null;
+      const idemKey = (typeof makeIdempotencyKey === 'function') ? (form.dataset.idemKey || makeIdempotencyKey()) : `qa-${Date.now()}`;
+      form.dataset.idemKey = idemKey;
+      form.dataset.inFlight = '1';
+      const doSubmit = async () => {
+        try {
+          const created = await api('/api/tasks', {
+            method: 'POST',
+            headers: (typeof idempotencyHeaders === 'function') ? idempotencyHeaders(idemKey) : { 'X-Idempotency-Key': idemKey },
+            body: JSON.stringify({
+              project_id: pid,
+              milestone_id: targetMsId,
+              area_id: areaId,
+              title,
+              priority: 'P1',
+            }),
+          });
+          delete form.dataset.idemKey;
+          inp.value = '';
+          if (typeof wbsShowQuickAddToast === 'function') wbsShowQuickAddToast(created, title, targetMsId);
+          else toast(`할일 "${title}" 추가됨`, 'ok');
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
+        finally { delete form.dataset.inFlight; }
+      };
+      if (typeof runWithSubmitGuard === 'function' && btn) await runWithSubmitGuard(btn, doSubmit, { busyLabel: '…' });
+      else await doSubmit();
     });
 
     // 멀티 선택 체크박스 & 일괄 상태 전이
@@ -1127,11 +1218,17 @@
       if (e.target.value === '__none__') return;
       await runPlnBulkPatch({ milestone_id: e.target.value }, '목표 옮기기');
     });
+    el.querySelector('#tblQuickAddInp')?.addEventListener('keydown', ev => {
+      const ime = (typeof isImeComposing === "function") ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+      if (ime && ev.key === 'Enter') ev.preventDefault();
+    });
     el.querySelector('#tblQuickAddForm')?.addEventListener('submit', async e => {
       e.preventDefault();
+      const form = e.currentTarget;
       const inp = el.querySelector('#tblQuickAddInp');
+      const btn = form?.querySelector('button[type="submit"]');
       const title = (inp?.value || '').trim();
-      if (!title) return;
+      if (!title || form?.dataset.inFlight === '1') return;
       const pid = activeProjectIdFallback();
       const projAreas = (state.areas || []).filter(a => !pid || a.project_id === pid);
       const areaId = (f.area && projAreas.some(a => a.area_id === f.area && a.approved_by))
@@ -1152,21 +1249,33 @@
         }
         return;
       }
-      try {
-        await api('/api/tasks', {
-          method: 'POST',
-          body: JSON.stringify({
-            project_id: pid,
-            milestone_id: state.milestoneId || (state.overview?.milestones?.[0]?.milestone_id || ''),
-            area_id: areaId,
-            title,
-            priority: f.priority || 'P1',
-          }),
-        });
-        inp.value = '';
-        toast(`할일 "${title}" 추가됨`, 'ok');
-        await refreshAll();
-      } catch (err) { toast(err.message || String(err), 'err'); }
+      const targetMsId = state.milestoneId ? String(state.milestoneId).trim() : null;
+      const idemKey = (typeof makeIdempotencyKey === 'function') ? (form.dataset.idemKey || makeIdempotencyKey()) : `tqa-${Date.now()}`;
+      form.dataset.idemKey = idemKey;
+      form.dataset.inFlight = '1';
+      const doSubmit = async () => {
+        try {
+          const created = await api('/api/tasks', {
+            method: 'POST',
+            headers: (typeof idempotencyHeaders === 'function') ? idempotencyHeaders(idemKey) : { 'X-Idempotency-Key': idemKey },
+            body: JSON.stringify({
+              project_id: pid,
+              milestone_id: targetMsId,
+              area_id: areaId,
+              title,
+              priority: f.priority || 'P1',
+            }),
+          });
+          delete form.dataset.idemKey;
+          inp.value = '';
+          if (typeof wbsShowQuickAddToast === 'function') wbsShowQuickAddToast(created, title, targetMsId);
+          else toast(`할일 "${title}" 추가됨`, 'ok');
+          await refreshAll();
+        } catch (err) { toast(err.message || String(err), 'err'); }
+        finally { delete form.dataset.inFlight; }
+      };
+      if (typeof runWithSubmitGuard === 'function' && btn) await runWithSubmitGuard(btn, doSubmit, { busyLabel: '저장하는 중…' });
+      else await doSubmit();
     });
     el.querySelector('#btnTaskCols')?.addEventListener('click', e => {
       e.stopPropagation();
@@ -1191,7 +1300,11 @@
       }));
       setTimeout(() => {
         document.addEventListener('click', ev => { if (!pop.contains(ev.target)) closePop(); }, { signal: ac.signal });
-        window.addEventListener('keydown', ev => { if (ev.key === 'Escape') closePop(); }, { signal: ac.signal });
+        window.addEventListener('keydown', ev => {
+          const ime = (typeof isImeComposing === "function") ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+          if (ime) return;
+          if (ev.key === 'Escape') closePop();
+        }, { signal: ac.signal });
       }, 0);
     });
 
@@ -1215,14 +1328,79 @@
       } catch (err) { toast(err.message, 'err'); }
     }));
 
-    // 칸반 드래그앤드롭 상태 전이
+    // 카드 빠른 취소 (안 하기로) & 대기열 순서 버튼 (↑/↓)
+    const getQueuedOrderedList = () => tasks
+      .filter(t => ['queued', 'requeued', 'assigned'].includes(String(t.status || '').toLowerCase()))
+      .slice()
+      .sort(tasksPickupCompare);
+    el.querySelectorAll('[data-tc-cancel]').forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      const id = b.dataset.tcCancel;
+      const tk = (state.tasks || []).find(x => x.task_id === id);
+      if (tk && typeof openCancelTaskModal === 'function') openCancelTaskModal(tk);
+    }));
+    el.querySelectorAll('[data-tc-qmove]').forEach(b => b.addEventListener('click', async e => {
+      e.stopPropagation();
+      const dir = b.dataset.tcQmove;
+      const id = b.dataset.taskId;
+      const qList = getQueuedOrderedList();
+      const idx = qList.findIndex(x => x.task_id === id);
+      if (idx < 0) return;
+      const toIdx = dir === 'up' ? idx - 1 : idx + 1;
+      await tasksReorderQueued(qList, id, toIdx);
+    }));
+
+    // 칸반 드래그앤드롭 상태 전이 & 대기열 순서 바꾸기
+    let draggedTaskId = '';
+    let draggedFromCol = '';
     el.querySelectorAll('.task-card[draggable="true"]').forEach(card => {
       card.addEventListener('dragstart', e => {
+        draggedTaskId = card.dataset.taskId || '';
+        draggedFromCol = card.closest('.kanban-col[data-drop-col]')?.dataset.dropCol || '';
         card.classList.add('dragging');
-        e.dataTransfer.setData('text/plain', card.dataset.taskId || '');
+        e.dataTransfer.setData('text/plain', draggedTaskId);
       });
-      card.addEventListener('dragend', () => card.classList.remove('dragging'));
+      card.addEventListener('dragend', () => {
+        draggedTaskId = '';
+        draggedFromCol = '';
+        card.classList.remove('dragging');
+        el.querySelectorAll('.kanban-col[data-drop-col="queued"] .task-card').forEach(c => {
+          c.style.boxShadow = '';
+        });
+      });
     });
+    const queuedCol = el.querySelector('.kanban-col[data-drop-col="queued"]');
+    if (queuedCol) {
+      queuedCol.querySelectorAll('.task-card[data-pickup-idx]').forEach(card => {
+        card.addEventListener('dragover', e => {
+          if (draggedFromCol !== 'queued' || !draggedTaskId || draggedTaskId === card.dataset.taskId) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const rect = card.getBoundingClientRect();
+          const before = (e.clientY - rect.top) < rect.height / 2;
+          card.style.boxShadow = before ? '0 -2px 0 0 var(--cyan, #06b6d4)' : '0 2px 0 0 var(--cyan, #06b6d4)';
+        });
+        card.addEventListener('dragleave', () => { card.style.boxShadow = ''; });
+        card.addEventListener('drop', async e => {
+          card.style.boxShadow = '';
+          const tid = e.dataTransfer.getData('text/plain') || draggedTaskId;
+          if (draggedFromCol !== 'queued' || !tid) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const targetId = card.dataset.taskId;
+          if (!targetId || tid === targetId) return;
+          const qList = getQueuedOrderedList();
+          const fromIdx = qList.findIndex(x => x.task_id === tid);
+          const rawToIdx = qList.findIndex(x => x.task_id === targetId);
+          if (fromIdx < 0 || rawToIdx < 0) return;
+          const rect = card.getBoundingClientRect();
+          const before = (e.clientY - rect.top) < rect.height / 2;
+          let toIdx = before ? rawToIdx : rawToIdx + 1;
+          if (fromIdx < toIdx) toIdx--;
+          await tasksReorderQueued(qList, tid, toIdx);
+        });
+      });
+    }
     el.querySelectorAll('.kanban-col[data-drop-col]').forEach(col => {
       col.addEventListener('dragover', e => { e.preventDefault(); col.classList.add('drop-over'); });
       col.addEventListener('dragleave', () => col.classList.remove('drop-over'));
@@ -1232,6 +1410,7 @@
         const tid = e.dataTransfer.getData('text/plain');
         const targetSt = col.dataset.dropCol;
         if (!tid || !targetSt) return;
+        if (draggedFromCol === 'queued' && targetSt === 'queued') return;
         const tk = (state.tasks || []).find(x => x.task_id === tid) || { task_id: tid };
         try {
           const r = await transitionTaskWithAssigneeGuard(tk, targetSt, {

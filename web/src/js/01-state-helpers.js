@@ -118,7 +118,6 @@
     obRole: (() => { try { return localStorage.getItem('pt.onboarding.role') || 'solo'; } catch { return 'solo'; } })(),
     obExpandedStep: null,
     obStepGuideOpen: null,
-    obTplCat: '인기',
     obDraftText: '',
     healthSnap: null,
     pendingEnroll: null,
@@ -200,6 +199,11 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  function isImeComposing(e) {
+    if (!e) return false;
+    return Boolean(e.isComposing || e.keyCode === 229 || e.which === 229);
   }
 
   const REF_KIND_ALIASES = Object.freeze({
