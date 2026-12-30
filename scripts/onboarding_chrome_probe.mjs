@@ -251,7 +251,7 @@ async function run() {
   assert(r07.hasDraft && r07.hasReady, 'Get Started home mounted with readiness strip');
   assert(r07.roleCount === 3 && r07.bannerLen > 10, 'Get Started role pills (solo/team/ops) update banner');
   assert(r07.whyExpanded && r07.whyPanelVisible, 'Inline 30s why-guide toggles cleanly');
-  assert(r07.exCount === 4 && r07.draftLen > 10 && r07.chipsHasP0, 'Quick example pills fill draft and update live chips');
+  assert(r07.exCount === 4 && r07.draftLen > 10 && !r07.chipsHasP0, 'Quick example pills fill draft and default to P1 without keyword auto-P0');
   assert(r07.step2Active, 'Keyboard 1-5 navigation activates checklist step');
   assert(r07.copyTplCount === 0 && r07.estBadgeCount === 5, 'Broken starter templates removed & 5 est-time badges present');
   await sleep(200);
