@@ -48,6 +48,11 @@
     search: '',
     includeArchived: (() => { try { return localStorage.getItem('pt.includeArchived') === '1'; } catch { return false; } })(),
     // 데이터 캐시
+    initialDataLoaded: false,
+    initialLoadStartedAt: Date.now(),
+    lastApiSuccessAt: 0,
+    lastApiError: null,
+    _skelSlowTimer: null,
     projects: [],
     overview: null,
     flow: null,
@@ -1005,7 +1010,8 @@
     if (p.presence === 'online') return { ...p, cls: 'ok', dot: 'ok', lbl: '정상 작동 중', quiet: false };
     if (p.presence === 'slow') return { ...p, cls: 'warn', dot: 'warn', lbl: '응답 지연', quiet: false };
     if (p.presence === 'silent') {
-      const lbl = p.silentMinutes !== null ? `${p.silentMinutes}분째 신호 없음` : '신호 없음';
+      const el = p.silentMinutes !== null ? formatElapsedKo(p.silentMinutes, 'minutes') : '';
+      const lbl = el ? (el === '방금' ? '방금 신호 없음' : `${el}째 신호 없음`) : '신호 없음';
       return { ...p, cls: 'warn', dot: 'warn', lbl, quiet: true };
     }
     return { ...p, cls: 'warn', dot: 'stale', lbl: '아직 신호 없음', quiet: true };
@@ -1058,7 +1064,8 @@
     const dp = String(t.device_presence || '').trim().toLowerCase();
     if (dp === 'never') return '아직 신호 없음';
     if (t.device_silent_minutes !== null && t.device_silent_minutes !== undefined && t.device_silent_minutes !== '' && Number.isFinite(Number(t.device_silent_minutes))) {
-      return `${Math.max(0, Math.floor(Number(t.device_silent_minutes)))}분째 신호 없음`;
+      const el = formatElapsedKo(Math.max(0, Math.floor(Number(t.device_silent_minutes))), 'minutes');
+      return el === '방금' ? '방금 신호 없음' : `${el}째 신호 없음`;
     }
     return '신호 없음';
   }
@@ -1070,7 +1077,8 @@
     const explicit = String(t.no_progress_reason || '').trim();
     if (explicit) return explicit;
     if (t.no_progress_minutes !== null && t.no_progress_minutes !== undefined && t.no_progress_minutes !== '' && Number.isFinite(Number(t.no_progress_minutes))) {
-      return `${Math.max(0, Math.floor(Number(t.no_progress_minutes)))}분째 소식 없음`;
+      const el = formatElapsedKo(Math.max(0, Math.floor(Number(t.no_progress_minutes))), 'minutes');
+      return el === '방금' ? '방금 소식 없음' : `${el}째 소식 없음`;
     }
     return '소식 없음';
   }
@@ -1351,16 +1359,91 @@
   const PF_LIVE_WINDOW_MS = 10 * 60 * 1000;
   const PF_MAX_CLOCK_SKEW_MS = 2 * 60 * 1000;
 
+  function parseKoTimestamp(value) {
+    if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value) || value <= 0) return null;
+      return value < 1e12 ? value * 1000 : value;
+    }
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed) return null;
+      if (/^\d+$/.test(trimmed)) {
+        const n = Number(trimmed);
+        if (!Number.isFinite(n) || n <= 0) return null;
+        return n < 1e12 ? n * 1000 : n;
+      }
+      const parsed = Date.parse(trimmed);
+      return Number.isNaN(parsed) ? null : parsed;
+    }
+    return null;
+  }
+
+  function formatExactDateTimeKo(value) {
+    const ms = parseKoTimestamp(value);
+    if (ms === null) return '';
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return '';
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${y}-${m}-${day} ${hh}:${mm}`;
+  }
+
+  function formatDueKo(ts, nowMs = Date.now()) {
+    const dueMs = parseKoTimestamp(ts);
+    if (dueMs === null) return '';
+    const d = new Date(dueMs);
+    const n = new Date(Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now());
+    if (Number.isNaN(d.getTime()) || Number.isNaN(n.getTime())) return '';
+    const dueDay = Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000);
+    const nowDay = Math.round(Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()) / 86400000);
+    const diff = dueDay - nowDay;
+    if (diff === 0) return '오늘';
+    if (diff === 1) return '내일';
+    if (diff >= 2 && diff <= 7) return `${diff}일 남음`;
+    if (diff > 7) return `${d.getMonth() + 1}월 ${d.getDate()}일`;
+    if (diff === -1) return '어제 마감';
+    return `${Math.abs(diff)}일 지남`;
+  }
+
+  function formatElapsedKo(msOrMinutes, opts = null) {
+    if (msOrMinutes === null || msOrMinutes === undefined || msOrMinutes === '' || typeof msOrMinutes === 'boolean') return '';
+    const explicitUnit = (opts === 'min' || opts === 'minutes' || (opts && opts.unit === 'minutes'))
+      ? 'minutes'
+      : ((opts === 'ms' || (opts && opts.unit === 'ms')) ? 'ms' : '');
+    let ms = NaN;
+    if (typeof msOrMinutes === 'object') {
+      if (msOrMinutes.minutes !== undefined && msOrMinutes.minutes !== null && msOrMinutes.minutes !== '') {
+        ms = Number(msOrMinutes.minutes) * 60000;
+      } else if (msOrMinutes.ms !== undefined && msOrMinutes.ms !== null && msOrMinutes.ms !== '') {
+        ms = Number(msOrMinutes.ms);
+      }
+    } else {
+      const n = Number(msOrMinutes);
+      if (Number.isFinite(n)) {
+        if (explicitUnit === 'minutes') ms = n * 60000;
+        else if (explicitUnit === 'ms') ms = n;
+        else ms = n >= 10000 ? n : n * 60000;
+      }
+    }
+    if (!Number.isFinite(ms)) return '';
+    const clamped = Math.max(0, ms);
+    const mins = Math.floor(clamped / 60000);
+    if (mins < 1) return '방금';
+    if (mins < 60) return `${mins}분`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs}시간`;
+    return `${Math.floor(hrs / 24)}일`;
+  }
+
   function fmtLiveAgeKo(tsMs, nowMs = Date.now()) {
     const n = Number(tsMs || 0);
     if (!Number.isFinite(n) || n <= 0 || n > nowMs + PF_MAX_CLOCK_SKEW_MS) return '활동 기록 없음';
-    const diffMs = Math.max(0, nowMs - n);
-    const mins = Math.floor(diffMs / 60000);
-    if (mins < 1) return '방금 전';
-    if (mins < 60) return `${mins}분 전`;
-    const hrs = Math.floor(mins / 60);
-    if (hrs < 24) return `${hrs}시간 전`;
-    return `${Math.floor(hrs / 24)}일 전`;
+    const el = formatElapsedKo(Math.max(0, nowMs - n), 'ms');
+    return el === '방금' ? '방금' : `${el} 전`;
   }
 
   function isFreshLivenessTs(tsMs, nowMs = Date.now()) {
@@ -1610,11 +1693,115 @@
 
   function fmtTimeAgo(ms) {
     if (!ms) return '-';
-    const diff = Date.now() - Number(ms);
-    if (diff < 60000) return '방금';
-    if (diff < 3600000) return `${Math.floor(diff / 60000)}분 전`;
-    if (diff < 86400000) return `${Math.floor(diff / 3600000)}시간 전`;
-    return `${Math.floor(diff / 86400000)}일 전`;
+    const el = formatElapsedKo(Math.max(0, Date.now() - Number(ms)), 'ms');
+    if (!el) return '-';
+    return el === '방금' ? '방금' : `${el} 전`;
+  }
+
+  function markInitialDataLoaded(nowMs = Date.now()) {
+    state.initialDataLoaded = true;
+    state.lastApiSuccessAt = Number.isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Number(nowMs) : Date.now();
+    state.lastApiError = null;
+    if (state._skelSlowTimer) {
+      clearTimeout(state._skelSlowTimer);
+      state._skelSlowTimer = null;
+    }
+  }
+
+  function renderInitialSkeletonHtml(opts = {}) {
+    const label = String(opts.label || '자료를 불러오는 중');
+    const cardCount = Math.max(1, Math.min(8, Number(opts.cards || 4)));
+    const elapsed = Math.max(0, Date.now() - Number(state.initialLoadStartedAt || Date.now()));
+    const isSlow = Boolean(opts.slow) || elapsed >= 5000;
+    const hintText = '자료를 불러오는 중이에요. 연결 상태를 확인하고 있어요.';
+    return `
+      <div class="pt-skeleton" role="status" aria-busy="true" aria-live="polite" aria-label="${esc(label)}">
+        <div class="pt-skel-card">
+          <div class="pt-skel-line" style="width:42%;height:18px"></div>
+          <div class="pt-skel-line" style="width:68%;height:13px"></div>
+        </div>
+        <div class="grid-4">
+          ${Array.from({ length: cardCount }, () => `
+            <div class="pt-skel-card">
+              <div class="pt-skel-line" style="width:46%;height:12px"></div>
+              <div class="pt-skel-line" style="width:36%;height:24px"></div>
+              <div class="pt-skel-line" style="width:74%;height:11px"></div>
+            </div>`).join('')}
+        </div>
+        <div class="pt-skel-card">
+          <div class="pt-skel-line" style="width:28%;height:16px"></div>
+          <div class="pt-skel-line" style="width:94%;height:14px"></div>
+          <div class="pt-skel-line" style="width:86%;height:14px"></div>
+          <div class="pt-skel-line" style="width:72%;height:14px"></div>
+        </div>
+        <p class="pt-skel-hint" data-skel-slow-hint="1"${isSlow ? '' : ' hidden'}>${esc(hintText)}</p>
+      </div>`;
+  }
+
+  function scheduleSkeletonSlowHint(containerEl) {
+    if (state._skelSlowTimer) {
+      clearTimeout(state._skelSlowTimer);
+      state._skelSlowTimer = null;
+    }
+    if (state.initialDataLoaded || !containerEl) return;
+    const startedAt = Number(state.initialLoadStartedAt || Date.now());
+    const remaining = Math.max(0, 5000 - (Date.now() - startedAt));
+    const reveal = () => {
+      if (state.initialDataLoaded) return;
+      const hint = containerEl.querySelector ? containerEl.querySelector('[data-skel-slow-hint="1"]') : null;
+      if (hint) hint.hidden = false;
+    };
+    if (remaining === 0) {
+      reveal();
+      return;
+    }
+    state._skelSlowTimer = setTimeout(() => {
+      state._skelSlowTimer = null;
+      reveal();
+    }, remaining);
+  }
+
+  function describeHubDisconnectKo(err, opts = {}) {
+    const rawDetail = (typeof err === 'string'
+      ? err
+      : (err && typeof err.message === 'string' ? err.message : String(err || ''))).trim();
+    const statusNum = (err && typeof err === 'object' && err.status !== undefined && err.status !== null && err.status !== '')
+      ? Number(err.status)
+      : NaN;
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const is5xx = (Number.isFinite(statusNum) && statusNum >= 500 && statusNum < 600)
+      || /\bHTTP\s*5\d{2}\b|\b50[0-9]\b|\b5[1-9]\d\b/i.test(rawDetail);
+    let headline = '허브 컴퓨터가 응답하지 않아요';
+    if (isOffline) headline = '인터넷이 끊겼어요';
+    else if (is5xx) headline = '허브에 문제가 생겼어요';
+
+    const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+    const lastOkAt = Number(opts.lastOkAt ?? state.lastApiSuccessAt ?? 0);
+    let snapshotLabel = '';
+    let snapshotTitle = '';
+    if (Number.isFinite(lastOkAt) && lastOkAt > 0) {
+      const elapsed = formatElapsedKo(Math.max(0, nowMs - lastOkAt), 'ms');
+      snapshotLabel = elapsed === '방금' ? '방금 모습' : `${elapsed} 전 모습`;
+      snapshotTitle = formatExactDateTimeKo(lastOkAt);
+    }
+    return {
+      headline,
+      snapshotLabel,
+      snapshotTitle,
+      retryNotice: '잠시 뒤 자동으로 다시 시도해요.',
+      rawDetail,
+    };
+  }
+
+  function formatDisconnectBannerHtml(err, opts = {}) {
+    const info = describeHubDisconnectKo(err, opts);
+    const snapHtml = info.snapshotLabel
+      ? ` · <span class="tabular-nums"${info.snapshotTitle ? ` title="${esc(info.snapshotTitle)}"` : ''}>${esc(info.snapshotLabel)}</span>`
+      : '';
+    const detailHtml = info.rawDetail
+      ? `<details class="pt-disconnect-details"><summary>자세히</summary><code class="mono">${esc(info.rawDetail)}</code></details>`
+      : '';
+    return `<span class="pt-disconnect-msg" role="status" aria-live="polite"><span class="pt-disconnect-main"><b>${esc(info.headline)}</b>${snapHtml} · ${esc(info.retryNotice)}</span>${detailHtml}</span>`;
   }
 
   function fmtMin(min) {
