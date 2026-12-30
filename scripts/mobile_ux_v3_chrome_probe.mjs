@@ -3,9 +3,12 @@
  * Mobile UX v3 Headless Chrome Probe (MOB3-00 / MOB3-R10)
  *
  * Verifies:
- *  - Menu simplification (#mobMoreSheet collapsed advanced section, #mobActionSheet unified inbox)
+ *  - v0.2.8 5-tab top bar (홈, 목표·일정, 할일, 결정, 팀), no #iconRail/#opsToolsMenu/[data-mob-more-tab]
+ *  - 2-view Decisions (확인할 일 / 대화), no legacy 4-lane/quadrant/table modes
+ *  - Inspector-opened "영역 모두 보기" and "PR 모두 보기"
+ *  - Mobile drawer simplification & #mobInboxSheet unified action center
  *  - User flow (Action Center jump -> #mobReturnPill visible -> 1-tap return to previous tab)
- *  - Data-area expansion (strict above-the-fold first data element Y across all 7 tabs + thread detail)
+ *  - Data-area expansion (strict above-the-fold first data element Y across all views + thread detail)
  *  - Zero empty stage headers on mobile Inflight, 1-row Devices CTA bar, no redundant Areas CTA button
  *  - Read-First Mobile Inspector (.mob-edit-disclosure closed by default + cross-entity links)
  *  - Zero console/page/request errors, 0px horizontal overflow across 390/360/430/844/1440, NEW_LEAKS=0
@@ -206,26 +209,76 @@ try {
     await new Promise((r) => setTimeout(r, 160));
   };
 
-  const switchTab = async (tab) => {
+  const openInspectorAllView = async (listKind, labelText) => {
     await cdp.eval(`(() => {
+      const home = document.querySelector('#mobBottomNav [data-mob-tab="portfolio"]')
+        || document.querySelector('.folder-tab[data-tab="portfolio"]')
+        || document.querySelector('[data-tab="portfolio"]');
+      if (home) home.click();
+    })()`);
+    await new Promise((r) => setTimeout(r, 260));
+    const opened = await cdp.eval(`(async () => {
+      const card = document.querySelector('#mainView .pf-card .pf-title')
+        || document.querySelector('#mainView .pf-card')
+        || document.querySelector('#mainView [data-project-id]');
+      if (!card) return false;
+      card.click();
+      await new Promise((r) => setTimeout(r, 280));
+      const btn = document.querySelector('#rightInspector button[data-list="${listKind}"]')
+        || [...document.querySelectorAll('#rightInspector button, button')].find((b) => (b.textContent || '').includes(${JSON.stringify(labelText)}));
+      if (!btn) return false;
+      btn.click();
+      await new Promise((r) => setTimeout(r, 150));
+      const insp = document.getElementById('rightInspector');
+      if (insp && insp.classList.contains('mob-open')) {
+        document.getElementById('btnMobCloseInsp')?.click();
+      }
+      return true;
+    })()`);
+    await new Promise((r) => setTimeout(r, 360));
+    return Boolean(opened);
+  };
+
+  const switchTab = async (tab) => {
+    if (tab === 'areas') return openInspectorAllView('area', '영역 모두 보기');
+    if (tab === 'inflight') return openInspectorAllView('pr', 'PR 모두 보기');
+    const ok = await cdp.eval(`(() => {
       const el = document.querySelector('#mobBottomNav [data-mob-tab="${tab}"]')
-        || document.querySelector('#mobMoreSheet [data-mob-more-tab="${tab}"]')
         || document.querySelector('.folder-tab[data-tab="${tab}"]')
         || document.querySelector('[data-tab="${tab}"]');
-      if (el) el.click();
+      if (!el) return false;
+      el.click();
+      return true;
     })()`);
     await new Promise((r) => setTimeout(r, 380));
+    return Boolean(ok);
   };
 
   // 1. Desktop 1440x900 baseline regression check
   await cdp.setViewport(1440, 900, false);
   await cdp.send('Page.navigate', { url: baseUrl });
   await new Promise((r) => setTimeout(r, 1200));
-  const desk = await cdp.eval(`(() => ({
-    tabsVisible: getComputedStyle(document.getElementById('folderTabs')).display !== 'none',
-    navHidden: getComputedStyle(document.getElementById('mobBottomNav')).display === 'none',
-  }))()`);
-  assert(desk.tabsVisible && desk.navHidden, 'Desktop 1440x900 keeps desktop folderTabs and hides mobile nav');
+  const desk = await cdp.eval(`(() => {
+    const tabs = [...document.querySelectorAll('#folderTabs .folder-tab')].map((el) => {
+      const clone = el.cloneNode(true);
+      clone.querySelectorAll('.ft-badge, .ft-num, .sr-only').forEach((n) => n.remove());
+      return (clone.textContent || '').replace(/\\s+/g, ' ').trim();
+    });
+    return {
+      tabsVisible: getComputedStyle(document.getElementById('folderTabs')).display !== 'none',
+      tabs,
+      hasIconRail: Boolean(document.getElementById('iconRail')),
+      hasOpsToolsMenu: Boolean(document.getElementById('opsToolsMenu')),
+      hasMobMoreTab: document.querySelectorAll('[data-mob-more-tab]').length > 0,
+      navHidden: getComputedStyle(document.getElementById('mobBottomNav')).display === 'none',
+    };
+  })()`);
+  assert(
+    desk.tabsVisible && desk.navHidden &&
+    JSON.stringify(desk.tabs) === JSON.stringify(['홈', '목표·일정', '할일', '결정', '팀']) &&
+    !desk.hasIconRail && !desk.hasOpsToolsMenu && !desk.hasMobMoreTab,
+    `Desktop 1440x900 keeps 5-tab folderTabs without legacy rail/menu and hides mobile nav (${JSON.stringify(desk)})`
+  );
   await checkOverflow('desktop-1440');
 
   // 2. Mobile 390x844 Light & Dark Audit
@@ -313,14 +366,15 @@ try {
   await cdp.eval(`document.getElementById('btnMobCloseInsp')?.click()`);
   await new Promise((r) => setTimeout(r, 220));
 
-  // Areas
-  await switchTab('areas');
+  // Areas all-view (opened via Home -> project card -> inspector "영역 모두 보기")
+  const areasOpened = await switchTab('areas');
   await checkOverflow('390-dark-areas');
   const areas = await cdp.eval(`(() => {
     const isVis = (el) => { if (!el) return false; const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
     const card = [...document.querySelectorAll('#mainView .area-card')].find(isVis);
     const bigCta = [...document.querySelectorAll('#mainView .area-card button')].filter((b) => isVis(b) && b.getBoundingClientRect().width > 240).length;
     return {
+      openedViaInspector: ${JSON.stringify(areasOpened)},
       firstCardTop: card ? Math.round(card.getBoundingClientRect().top) : 9999,
       bigFullWidthCtaCount: bigCta,
     };
@@ -328,8 +382,8 @@ try {
   await cdp.shot('v3-06-390-dark-areas.png');
   if (shotsDir) shotsSaved.push('v3-06-390-dark-areas.png');
 
-  // Inflight
-  await switchTab('inflight');
+  // PR all-view (opened via Home -> project card -> inspector "PR 모두 보기")
+  const inflightOpened = await switchTab('inflight');
   await checkOverflow('390-dark-inflight');
   const inflight = await cdp.eval(`(() => {
     const isVis = (el) => { if (!el) return false; const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
@@ -340,6 +394,7 @@ try {
       return cntEl && cntEl.textContent.trim() === '0';
     }).length;
     return {
+      openedViaInspector: ${JSON.stringify(inflightOpened)},
       firstPrTop: card ? Math.round(card.getBoundingClientRect().top) : 9999,
       emptySecHeaders,
     };
@@ -347,9 +402,26 @@ try {
   await cdp.shot('v3-07-390-dark-inflight.png');
   if (shotsDir) shotsSaved.push('v3-07-390-dark-inflight.png');
 
-  // Threads List (Light)
+  // Decisions (Light): verify 2-view mode switch (확인할 일 / 대화), then inspect room list
   await setTheme('light');
   await switchTab('threads');
+  const decisionModes = await cdp.eval(`(() => {
+    const btns = [...document.querySelectorAll('#threadModeSwitch button[data-thmode]')];
+    return {
+      modes: btns.map((b) => b.dataset.thmode || ''),
+      labels: btns.map((b) => {
+        const clone = b.cloneNode(true);
+        clone.querySelectorAll('.mob-seg-cnt, .badge, .sr-only').forEach((n) => n.remove());
+        return (clone.textContent || '').replace(/\\s+/g, ' ').trim();
+      }),
+      legacyCount: document.querySelectorAll('[data-thmode="lanes"], [data-thmode="quadrant"], [data-thmode="table"]').length,
+    };
+  })()`);
+  await cdp.eval(`document.querySelector('#threadModeSwitch [data-thmode="inbox"]')?.click()`);
+  await new Promise((r) => setTimeout(r, 200));
+  await checkOverflow('390-light-decisions-inbox');
+  await cdp.eval(`document.querySelector('#threadModeSwitch [data-thmode="room"]')?.click()`);
+  await new Promise((r) => setTimeout(r, 260));
   await checkOverflow('390-light-threads-list');
   const threadsList = await cdp.eval(`(() => {
     const isVis = (el) => { if (!el) return false; const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
@@ -406,21 +478,23 @@ try {
   await cdp.shot('v3-10-390-dark-devices.png');
   if (shotsDir) shotsSaved.push('v3-10-390-dark-devices.png');
 
-  // Menu Simplification: More Sheet
-  await cdp.eval(`document.getElementById('btnMobMore')?.click()`);
+  // Menu Simplification: Mobile Drawer (#btnMobDrawer -> #mobSidebarDrawer) & no legacy [data-mob-more-tab]
+  await cdp.eval(`document.getElementById('btnMobDrawer')?.click()`);
   await new Promise((r) => setTimeout(r, 280));
   const moreSheet = await cdp.eval(`(() => {
+    const dr = document.getElementById('mobSidebarDrawer');
     const sh = document.getElementById('mobMoreSheet');
     const adv = sh ? sh.querySelector('details.mob-more-adv') : null;
     return {
-      open: Boolean(sh && sh.classList.contains('open')),
+      drawerOpen: Boolean(dr && dr.classList.contains('open')),
+      legacyMobMoreTabCount: document.querySelectorAll('[data-mob-more-tab]').length,
       hasAdvDetails: Boolean(adv),
-      advClosedByDefault: Boolean(adv && !adv.open),
+      advClosedByDefault: !adv || !adv.open,
     };
   })()`);
-  await cdp.shot('v3-11-390-dark-more-sheet.png');
-  if (shotsDir) shotsSaved.push('v3-11-390-dark-more-sheet.png');
-  await cdp.eval(`document.querySelector('[data-close-sheet="mobMoreSheet"]')?.click()`);
+  await cdp.shot('v3-11-390-dark-drawer.png');
+  if (shotsDir) shotsSaved.push('v3-11-390-dark-drawer.png');
+  await cdp.eval(`document.getElementById('btnMobDrawerClose')?.click()`);
   await new Promise((r) => setTimeout(r, 220));
 
   // Action Center Flow + Return Pill
@@ -483,16 +557,24 @@ try {
     assert(tasks.firstCardTop > 40 && tasks.firstCardTop <= 205, `Tasks first card <=205px (got ${tasks.firstCardTop}px, baseline 254px)`);
     assert(tasks.cardWidth >= 330, `Tasks single-column mobile focus width >=330px (got ${tasks.cardWidth}px)`);
     assert(insp.open && insp.hasEditDisclosure && insp.editClosedByDefault && insp.bodyHeight >= 360, `Inspector read-first disclosure closed by default (${JSON.stringify(insp)})`);
+    assert(areas.openedViaInspector, 'Areas all-view ("영역 모두 보기") opens via inspector');
     assert(areas.firstCardTop > 40 && areas.firstCardTop <= 192, `Areas first card <=192px (got ${areas.firstCardTop}px, baseline 222px)`);
     assert(areas.bigFullWidthCtaCount === 0, `Areas cards have 0 redundant giant full-width CTA buttons (got ${areas.bigFullWidthCtaCount})`);
+    assert(inflight.openedViaInspector, 'PR all-view ("PR 모두 보기") opens via inspector');
     assert(inflight.firstPrTop > 40 && inflight.firstPrTop <= 205, `Inflight first PR <=205px (got ${inflight.firstPrTop}px, baseline 283px)`);
     assert(inflight.emptySecHeaders === 0, `Inflight hides 0-count empty stage headers on mobile (got ${inflight.emptySecHeaders})`);
+    assert(
+      JSON.stringify(decisionModes.modes) === JSON.stringify(['inbox', 'room']) &&
+      JSON.stringify(decisionModes.labels) === JSON.stringify(['확인할 일', '대화']) &&
+      decisionModes.legacyCount === 0,
+      `Decisions exposes strictly 2 views [확인할 일, 대화] (${JSON.stringify(decisionModes)})`
+    );
     assert(threadsList.firstThreadTop > 40 && threadsList.firstThreadTop <= 195, `Threads list first row <=195px (got ${threadsList.firstThreadTop}px, baseline 265px)`);
     assert(threadDetail.firstMsgTop > 40 && threadDetail.firstMsgTop <= 265, `Thread detail first msg <=265px (got ${threadDetail.firstMsgTop}px, baseline ~490px)`);
     assert(!threadDetail.modeSwitchVisibleInDetail && threadDetail.hasMetaAcc && threadDetail.metaAccClosed, `Thread detail hides mode switcher & collapses meta header (${JSON.stringify(threadDetail)})`);
     assert(devices.firstCardTop > 40 && devices.firstCardTop <= 202, `Devices first card <=202px (got ${devices.firstCardTop}px, baseline 266px)`);
     assert(devices.ctaSameRow && devices.redundantDetailBtnCount === 0, `Devices 1-row CTA bar & no redundant card detail button (${JSON.stringify(devices)})`);
-    assert(moreSheet.open && moreSheet.hasAdvDetails && moreSheet.advClosedByDefault, `More sheet simplifies advanced settings into closed disclosure (${JSON.stringify(moreSheet)})`);
+    assert(moreSheet.drawerOpen && moreSheet.legacyMobMoreTabCount === 0 && moreSheet.advClosedByDefault, `Mobile drawer opens cleanly & no legacy [data-mob-more-tab] (${JSON.stringify(moreSheet)})`);
     assert(actionCenter.present && actionCenter.open && actionCenter.itemCount > 0, `Action Center sheet opens from bell with actionable items (${JSON.stringify(actionCenter)})`);
     assert(returnFlow.returnPillVisible && returnFlow.returnedToPortfolio, `Return pill appears after cross-tab jump & returns cleanly (${JSON.stringify(returnFlow)})`);
   }
@@ -527,7 +609,7 @@ try {
     failed_requests: failedRequests,
     overflow_issues: overflowIssues,
     new_leaks: newLeaks,
-    metrics: { pf, pfWs, wbs, tasks, insp, areas, inflight, threadsList, threadDetail, devices, moreSheet, actionCenter, returnFlow },
+    metrics: { pf, pfWs, wbs, tasks, insp, areas, inflight, decisionModes, threadsList, threadDetail, devices, moreSheet, actionCenter, returnFlow },
     screenshots_saved: shotsSaved,
   };
   console.log(JSON.stringify(report, null, 2));
