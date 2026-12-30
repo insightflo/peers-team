@@ -35,14 +35,22 @@
       </div>
       <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
         <span class="muted" style="font-size:11.5px">5분 빠른 시작, MCP 비교표, 핵심 용어, 실시간 자가 진단을 인앱에서 바로 확인할 수 있습니다.</span>
-        <button type="button" class="btn sm primary" id="btnShortcutOpenGuide">${f4Icon('book', 13)} 인앱 매뉴얼 · 자가 진단 열기</button>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn sm ghost" id="btnShortcutResetPrefs" title="저장된 화면 설정을 처음대로 되돌립니다">화면 설정 초기화</button>
+          <button type="button" class="btn sm primary" id="btnShortcutOpenGuide">${f4Icon('book', 13)} 인앱 매뉴얼 · 자가 진단 열기</button>
+        </div>
       </div>`;
-    openModal('키보드 단축키 안내', body, async () => { closeModal(); });
+    openModal('도움말과 단축키', body, async () => { closeModal(); });
     const subBtn = document.getElementById('btnSubmitModal');
     if (subBtn) subBtn.textContent = '확인';
     document.getElementById('btnShortcutOpenGuide')?.addEventListener('click', () => {
       closeModal(true);
       openGuideModal('quickstart');
+    });
+    document.getElementById('btnShortcutResetPrefs')?.addEventListener('click', () => {
+      if (typeof window.__ptResetUiPrefs === 'function' && window.__ptResetUiPrefs()) {
+        closeModal(true);
+      }
     });
   }
 
@@ -162,10 +170,10 @@
       if (p) openProjectModal(p);
     });
     document.addEventListener('click', e => {
-    document.querySelectorAll('#topUtilMenu[open],#bottomHelpMenu[open],.w2-member-menu[open]').forEach(d => {
-      if (!d.contains(e.target) || e.target.closest('button')) d.removeAttribute('open');
+      document.querySelectorAll('#topUtilMenu[open],.w2-member-menu[open]').forEach(d => {
+        if (!d.contains(e.target) || e.target.closest('button')) d.removeAttribute('open');
+      });
     });
-  });
   document.getElementById('btnPeerMap').addEventListener('click', () => switchTab('devices'));
     document.getElementById('btnRetryApi')?.addEventListener('click', async () => {
       connectSse();
@@ -205,7 +213,10 @@
       renderMainView();
     });
     // UIX-R01: 글로벌 커맨드 팔레트 · 키보드 퍼스트 내비게이션
-    if (sKbd) sKbd.textContent = MOD_KEY_LABEL;
+    if (sKbd) {
+      sKbd.textContent = MOD_KEY_LABEL;
+      sKbd.title = `커맨드 팔레트 열기 (${MOD_KEY_LABEL})`;
+    }
 
     const CMD_RECENT_KEY = 'pt.cmd.recent';
     const TAB_ORDER = ['portfolio', 'wbs', 'tasks', 'threads', 'devices'];
@@ -510,24 +521,93 @@
       const mv = document.getElementById('mainView');
       if (!mv) return [];
       const sels = [
-        '.amos-card', '.t-card', '.wbs-row', '.area-card', '.pr-card',
-        '.room-item', '.dev-card', 'tbody tr[data-task-id]', 'tbody tr[data-proj-row]', 'tbody tr[data-area-row]'
+        '[data-nav-row]',
+        '.hm-inbox-row',
+        '.hm-ms-row',
+        '.hm-person-row',
+        '.task-card',
+        'tbody tr[data-task-id]',
+        '.wbs-row',
+        '.room-thread-row',
+        '[data-room-thread]',
+        '.dev-card-v2',
+        '.dev-card',
+        '.mob-dev-card',
+        '.dev-item',
+        '.uxi-member-card',
+        '.uxi-person-card',
+        '.member-row',
+        '.person-row',
+        '.pf-card',
+        '.amos-card',
+        '.area-card',
+        'tbody tr[data-area-row]',
+        'tbody tr[data-proj-row]',
+        '.inf-item',
+        '.pr-card'
       ];
-      return Array.from(mv.querySelectorAll(sels.join(','))).filter(el => el.offsetParent !== null);
+      const joined = sels.join(',');
+      return Array.from(mv.querySelectorAll(joined)).filter(el => {
+        if (el.offsetParent === null) return false;
+        const parentMatch = el.parentElement ? el.parentElement.closest(joined) : null;
+        return !parentMatch || !mv.contains(parentMatch);
+      });
+    }
+
+    function getNavRowFocusTarget(row) {
+      if (!row) return null;
+      if (row.matches('button:not([disabled]), a[href], [role="button"]')) return row;
+      const primary = row.querySelector(
+        'button.hm-inbox-title:not([disabled]), a.hm-inbox-title[href], ' +
+        'button.hm-ms-title:not([disabled]), a.hm-ms-title[href], ' +
+        'button.hm-person-name:not([disabled]), a.hm-person-name[href], ' +
+        'button.pt-ref-title:not([disabled]), a.pt-ref-title[href], ' +
+        'button.mob-dev-card-title:not([disabled]), ' +
+        'button[data-room-thread]:not([disabled]), ' +
+        'button.pf-card-title:not([disabled])'
+      );
+      if (primary && primary.offsetParent !== null) return primary;
+      if (!row.hasAttribute('tabindex')) row.setAttribute('tabindex', '-1');
+      return row;
     }
 
     function moveKbdListCursor(delta) {
       const items = getNavigableMainItems();
       if (!items.length) return;
+      const activeRow = document.activeElement && document.activeElement.closest
+        ? items.find(r => r === document.activeElement || r.contains(document.activeElement))
+        : null;
+      const prevSelectedIdx = items.findIndex(x => x.classList.contains('kbd-selected'));
+      const curIdx = prevSelectedIdx >= 0 ? prevSelectedIdx : (activeRow ? items.indexOf(activeRow) : kbdCursorIdx);
       items.forEach(x => x.classList.remove('kbd-selected'));
-      if (kbdCursorIdx < 0 || kbdCursorIdx >= items.length) {
+      if (curIdx < 0 || curIdx >= items.length) {
         kbdCursorIdx = delta > 0 ? 0 : items.length - 1;
       } else {
-        kbdCursorIdx = (kbdCursorIdx + delta + items.length) % items.length;
+        kbdCursorIdx = (curIdx + delta + items.length) % items.length;
       }
       const target = items[kbdCursorIdx];
       target.classList.add('kbd-selected');
       target.scrollIntoView({ block: 'nearest' });
+      const focusEl = getNavRowFocusTarget(target);
+      if (focusEl && typeof focusEl.focus === 'function') {
+        try { focusEl.focus({ preventScroll: true }); }
+        catch { try { focusEl.focus(); } catch {} }
+      }
+    }
+
+    function shortcutKeyFromEvent(e) {
+      if (!e) return '';
+      const key = String(e.key || '');
+      const code = String(e.code || '');
+      if (code === 'Slash' && e.shiftKey) return '?';
+      if (code === 'Slash' && !e.shiftKey && !/^[\x00-\x7f]$/.test(key)) return '/';
+      if (code && !/^[\x00-\x7f]$/.test(key)) {
+        const m = /^Key([A-Z])$/.exec(code);
+        if (m) return m[1].toLowerCase();
+        const dm = /^Digit([0-9])$/.exec(code);
+        if (dm) return dm[1];
+      }
+      return key.length === 1 ? key.toLowerCase() : key;
     }
 
     function isEditableTarget(el) {
@@ -576,7 +656,8 @@
       const cmdBd = document.getElementById('cmdBackdrop');
       const mb = document.getElementById('modalBackdrop');
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      const sk = shortcutKeyFromEvent(e);
+      if ((e.ctrlKey || e.metaKey) && sk === 'k') {
         e.preventDefault();
         if (cmdBd && !cmdBd.hidden) {
           closeCommandPalette();
@@ -592,6 +673,13 @@
 
       if (e.key === 'Escape') {
         clearChord();
+        const openUtilMenu = document.querySelector('#topUtilMenu[open]');
+        if (openUtilMenu) {
+          e.preventDefault();
+          openUtilMenu.removeAttribute('open');
+          openUtilMenu.querySelector('summary')?.focus();
+          return;
+        }
         if (MobLayerStack.hasOpenLayer()) {
           e.preventDefault();
           MobLayerStack.closeTopLayer();
@@ -644,8 +732,8 @@
       const key = e.key;
       if (chordWaiting) {
         clearChord();
-        const idx = Number(key);
-        if (key >= '0' && key <= '4' && TAB_ORDER[idx]) {
+        const idx = Number(sk);
+        if (sk >= '0' && sk <= '4' && TAB_ORDER[idx]) {
           e.preventDefault();
           kbdCursorIdx = -1;
           switchTab(TAB_ORDER[idx]);
@@ -654,8 +742,8 @@
       }
 
       // ONB-R07: 시작하기 홈 키보드 1~5 단계 빠른 이동 (g+0~4 코드와 충돌 없음)
-      if (state.tab === 'portfolio' && document.getElementById('obDraftInput') && key >= '1' && key <= '5') {
-        const stepRow = document.querySelector(`[data-ob-step-num="${key}"]`);
+      if (state.tab === 'portfolio' && document.getElementById('obDraftInput') && sk >= '1' && sk <= '5') {
+        const stepRow = document.querySelector(`[data-ob-step-num="${sk}"]`);
         if (stepRow) {
           e.preventDefault();
           const stepId = stepRow.dataset.obStep;
@@ -672,18 +760,18 @@
         }
       }
 
-      if (key === '/') {
+      if (sk === '/') {
         e.preventDefault();
         sInp.focus();
         sInp.select();
         return;
       }
-      if (key === '?') {
+      if (sk === '?') {
         e.preventDefault();
         openShortcutCheatsheet();
         return;
       }
-      const lower = key.toLowerCase();
+      const lower = sk;
       if (lower === 'g') {
         e.preventDefault();
         chordWaiting = true;
@@ -700,13 +788,15 @@
         e.preventDefault();
         const delta = lower === 'j' ? 1 : -1;
         if (state.tab === 'threads') {
-          const btns = Array.from(document.querySelectorAll('#mainView [data-room-thread]'));
+          const btns = Array.from(document.querySelectorAll('#mainView [data-room-thread]')).filter(el => el.offsetParent !== null);
           if (btns.length) {
             const curIdx = btns.findIndex(b => b.dataset.roomThread === state.activeThreadId);
             const nextIdx = curIdx < 0 ? (delta > 0 ? 0 : btns.length - 1) : (curIdx + delta + btns.length) % btns.length;
             const target = btns[nextIdx];
             if (target) {
               target.scrollIntoView({ block: 'nearest' });
+              try { target.focus({ preventScroll: true }); }
+              catch { try { target.focus(); } catch {} }
               target.click();
               return;
             }
@@ -741,7 +831,7 @@
           renderMainView();
           return;
         }
-        if (key === '0') {
+        if (key === '0' || sk === '0') {
           e.preventDefault();
           state.wbsZoom = 'all';
           renderMainView();
@@ -750,7 +840,17 @@
       }
       if (key === 'Enter') {
         const cur = document.querySelector('.kbd-selected');
-        if (cur) { e.preventDefault(); cur.click(); return; }
+        if (cur) {
+          const focused = document.activeElement;
+          if (focused && focused !== cur && cur.contains(focused) && focused.matches('button, a[href], [role="button"]')) {
+            return;
+          }
+          e.preventDefault();
+          const focusEl = getNavRowFocusTarget(cur);
+          if (focusEl && focusEl !== cur) focusEl.click();
+          else cur.click();
+          return;
+        }
       }
     });
 
@@ -962,6 +1062,7 @@
     }
 
     function resetAllUiPrefs() {
+      if (!confirm('화면 설정을 처음대로 되돌릴까요?')) return false;
       Object.keys(localStorage).filter(k => k.startsWith('pt.')).forEach(k => localStorage.removeItem(k));
       state.onboardingOpen = false;
       state.obRole = 'solo';
@@ -1025,7 +1126,9 @@
       renderSidebarTree();
       renderMainView();
       toast('UI 로컬 설정(pt.*) 및 온보딩 상태가 초기화되었습니다.', 'ok');
+      return true;
     }
+    window.__ptResetUiPrefs = resetAllUiPrefs;
 
     // 커맨드 팔레트 확장 명령 등록 (테마/밀도/UI 설정 초기화)
     window.__ptExtraCommands = () => [
@@ -1103,7 +1206,7 @@
     installFocusTrap('mobInboxSheet');
     installFocusTrap('rightInspector');
 
-    document.getElementById('btnOpenOnboardingFooter')?.addEventListener('click', () => openOnboardingHome());
+    document.getElementById('btnOpenOnboardingTop')?.addEventListener('click', () => openOnboardingHome());
     document.getElementById('btnOpenGuideModal')?.addEventListener('click', () => openGuideModal('quickstart'));
     document.getElementById('mainView')?.addEventListener('click', e => {
       const gBtn = e.target.closest('[data-open-guide]');
@@ -1122,7 +1225,6 @@
       else if (act === 'add-device') openAddDeviceModal();
       else if (act === 'go-tasks') switchTab('tasks');
     });
-    document.getElementById('btnResetUiPrefs')?.addEventListener('click', resetAllUiPrefs);
 
     // =========================================================
     // MOB Wave 1 이벤트 바인딩 (R01–R03)
