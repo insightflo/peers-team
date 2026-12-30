@@ -34,6 +34,11 @@ jobs:
       - name: Run Python unit tests
         run: python3 -m unittest discover -s tests -v
 
+      - name: Run installer contract and smoke tests
+        run: |
+          python3 scripts/test_install_latest.py
+          python3 scripts/test_install_smoke.py
+
       - name: Verify Rust/Python parity
         run: python3 scripts/verify_rust_parity.py --teamd-bin target/release/teamd --reporter-bin target/release/peers-reporter
 
