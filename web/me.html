@@ -16,12 +16,36 @@
         <div class="brand-group">
           <span class="brand-mark">peers-team</span>
           <h1 class="greeting" id="greetingHeading">내 할일</h1>
-          <p class="summary-line" id="summaryLine" aria-live="polite">불러오는 중...</p>
+          <p class="sr-only" id="summaryLine" aria-live="polite">불러오는 중...</p>
         </div>
         <div class="topbar-actions">
-          <span class="refresh-status" id="refreshStatus" aria-live="polite"></span>
-          <button type="button" class="btn btn-secondary" id="refreshBtn" aria-label="목록 새로고침">새로고침</button>
-          <button type="button" class="btn btn-secondary" id="logoutBtn">로그아웃</button>
+          <div class="account-menu-wrap" id="accountMenuWrap" hidden>
+            <button
+              type="button"
+              class="btn btn-secondary account-menu-trigger"
+              id="accountMenuBtn"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-controls="accountMenu"
+            >
+              <span class="account-menu-name" id="accountMenuName">내 계정</span>
+              <svg class="account-menu-chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+            <div
+              class="account-menu"
+              id="accountMenu"
+              role="menu"
+              aria-labelledby="accountMenuBtn"
+              hidden
+            >
+              <div class="account-menu-meta" id="refreshStatus" role="presentation" aria-live="polite"></div>
+              <button type="button" class="account-menu-item" id="menuRefreshBtn" role="menuitem">목록 새로고침</button>
+              <div class="account-menu-divider" role="separator"></div>
+              <button type="button" class="account-menu-item is-danger" id="logoutBtn" role="menuitem">로그아웃</button>
+            </div>
+          </div>
         </div>
       </div>
       <p class="inline-error topbar-error" id="topbarError" role="alert" hidden></p>
@@ -51,25 +75,17 @@
         <section id="panelTasks" role="tabpanel" aria-labelledby="tabTasks">
           <p class="inline-error section-error" id="tasksError" role="alert" hidden></p>
 
-          <div class="stats-grid" id="statsGrid" aria-label="상태별 할일 개수">
-            <button type="button" class="stat-card stat-todo" data-scroll-target="section-todo">
-              <span class="stat-label">할 차례</span>
-              <span class="stat-value" id="statTodo">0</span>
-            </button>
-            <button type="button" class="stat-card stat-waiting-others" data-scroll-target="section-waiting-others">
-              <span class="stat-label">다른 사람을 기다리는 중</span>
-              <span class="stat-value" id="statWaitingOthers">0</span>
-            </button>
-            <button type="button" class="stat-card stat-closed" data-scroll-target="closedTasksSection">
-              <span class="stat-label">끝남</span>
-              <span class="stat-value" id="statClosed">0</span>
-            </button>
+          <div class="tasks-overview-head" id="tasksOverviewHead" hidden>
+            <h2 class="tasks-count-heading" id="tasksCountHeading">할 일 0개</h2>
           </div>
 
+          <div id="heroTaskSlot" class="hero-task-slot" hidden></div>
+
           <div id="loadingSkeleton" class="skeleton-list" aria-busy="true" aria-label="할일 불러오는 중">
-            <div class="skeleton-card"></div>
-            <div class="skeleton-card"></div>
-            <div class="skeleton-card"></div>
+            <div class="skeleton-card skeleton-hero"></div>
+            <div class="skeleton-card skeleton-row"></div>
+            <div class="skeleton-card skeleton-row"></div>
+            <div class="skeleton-card skeleton-row"></div>
           </div>
 
           <section class="empty-all" id="emptyAllView" hidden>
@@ -81,12 +97,12 @@
           <p class="section-empty" id="emptyActiveNotice" hidden>지금 진행할 할일이 없습니다. 끝난 할일은 아래에서 확인하세요.</p>
 
           <div class="task-sections" id="taskSections" hidden>
-            <section class="task-section" id="section-todo" aria-labelledby="heading-todo">
+            <section class="task-section" id="section-todo" aria-labelledby="heading-todo" hidden>
               <div class="section-head">
-                <h2 id="heading-todo" class="section-title">할 차례</h2>
+                <h2 id="heading-todo" class="section-title">다음 할 일</h2>
                 <span class="count-badge badge-running" id="count-todo">0</span>
               </div>
-              <div class="task-list" id="list-todo"></div>
+              <div class="task-list compact-task-list" id="list-todo"></div>
               <p class="section-empty" id="empty-todo" hidden>지금 바로 할 할일이 없습니다.</p>
             </section>
 
@@ -219,6 +235,34 @@
         <div class="drawer-primary-action" id="drawerPrimaryActionWrap" hidden>
           <button type="button" class="btn btn-primary btn-primary-lg" id="drawerPrimaryActionBtn">시작하기</button>
         </div>
+
+        <form id="completeForm" class="complete-sheet" hidden novalidate aria-labelledby="completeSheetTitle">
+          <div class="complete-sheet-head">
+            <h3 id="completeSheetTitle" class="complete-sheet-title">마치기 전에 한 줄 남기기</h3>
+            <p class="complete-sheet-desc">대표에게 확인을 요청해요. 메모는 비워도 돼요.</p>
+          </div>
+
+          <div class="complete-criteria-wrap" id="completeCriteriaWrap" hidden>
+            <p class="complete-criteria-label">완료 기준 (직접 확인해 보세요)</p>
+            <ul class="complete-criteria-list" id="completeCriteriaList"></ul>
+          </div>
+
+          <label for="completeNoteInput" class="field-label">한 줄 메모 (선택)</label>
+          <input
+            id="completeNoteInput"
+            name="note"
+            type="text"
+            class="text-input"
+            maxlength="2000"
+            placeholder="무엇을 했는지, 어디서 볼 수 있는지 한 줄 (비워도 돼요)"
+            autocomplete="off"
+          >
+          <p class="inline-error" id="completeError" role="alert" hidden></p>
+          <div class="complete-sheet-actions">
+            <button type="submit" class="btn btn-primary" id="btnCompleteSubmit">보내기</button>
+            <button type="button" class="btn btn-secondary" id="btnCompleteCancel">취소</button>
+          </div>
+        </form>
 
         <div class="drawer-secondary-actions" id="drawerSecondaryActions" hidden>
           <button type="button" class="btn-text-subtle" id="btnBlockToggle" aria-expanded="false" aria-controls="blockForm" hidden>막혔어요</button>

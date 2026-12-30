@@ -66,6 +66,15 @@
     commentDrafts: new Map(),
     blockDrafts: new Map(),
     blockFormOpenFor: null,
+    completeDrafts: new Map(),
+    completeChecks: new Map(),
+    completePostedNoteByTask: new Map(),
+    completeFormOpenFor: null,
+    completeSubmitInFlight: false,
+    heroActionInFlight: false,
+    heroActionError: "",
+    heroActionErrorTaskId: "",
+    accountMenuOpen: false,
     lastNoticeByTask: new Map(),
     primaryActionSpec: null,
     closedVisibleCount: CLOSED_PAGE_SIZE,
@@ -238,6 +247,41 @@
     const raw = String(priority || "").trim();
     if (!raw) return "";
     return PRIORITY_LABELS[raw.toLowerCase()] || raw;
+  }
+
+  function isUrgentPriority(priority) {
+    const norm = String(priority || "").trim().toLowerCase();
+    return norm === "p0" || norm === "긴급" || norm === "urgent";
+  }
+
+  function shouldShowPriorityBadge(priority) {
+    return isUrgentPriority(priority);
+  }
+
+  function setFieldError(inputId, errorId, msg) {
+    const input = $(inputId);
+    const errNode = $(errorId);
+    if (!msg) {
+      if (errNode) {
+        errNode.replaceChildren();
+        errNode.hidden = true;
+      }
+      if (input) {
+        input.removeAttribute("aria-invalid");
+        if (input.getAttribute("aria-describedby") === errorId) {
+          input.removeAttribute("aria-describedby");
+        }
+      }
+      return;
+    }
+    if (errNode) {
+      errNode.textContent = String(msg);
+      errNode.hidden = false;
+    }
+    if (input) {
+      input.setAttribute("aria-invalid", "true");
+      input.setAttribute("aria-describedby", errorId);
+    }
   }
 
   function labelForDeviceStatus(status) {
@@ -855,6 +899,80 @@
     return { section: "todo", waitingReason: "" };
   }
 
+  function compareTodoUrgency(a, b) {
+    const ta = a.task;
+    const tb = b.task;
+    const aOverdue = isTaskOverdue(ta) ? 0 : 1;
+    const bOverdue = isTaskOverdue(tb) ? 0 : 1;
+    if (aOverdue !== bOverdue) return aOverdue - bOverdue;
+
+    const aStatus = String(ta?.status || "").trim().toLowerCase();
+    const bStatus = String(tb?.status || "").trim().toLowerCase();
+    const aRunning = aStatus === "running" ? 0 : 1;
+    const bRunning = bStatus === "running" ? 0 : 1;
+    if (aRunning !== bRunning) return aRunning - bRunning;
+
+    const aBlocked = aStatus === "blocked" ? 1 : 0;
+    const bBlocked = bStatus === "blocked" ? 1 : 0;
+    if (aBlocked !== bBlocked) return aBlocked - bBlocked;
+
+    const aDue = parseTimestamp(ta?.due_at ?? ta?.due_date);
+    const bDue = parseTimestamp(tb?.due_at ?? tb?.due_date);
+    if (aDue !== null && bDue !== null && aDue !== bDue) return aDue - bDue;
+    if (aDue !== null && bDue === null) return -1;
+    if (aDue === null && bDue !== null) return 1;
+
+    return 0;
+  }
+
+  function formatHeroDuePhrase(dueKo) {
+    if (!dueKo) return "";
+    if (dueKo === "어제 마감" || dueKo.endsWith("남음") || dueKo.endsWith("지남")) return dueKo;
+    return `${dueKo} 마감`;
+  }
+
+  function getHeroWhyReason(task) {
+    const statusLower = String(task?.status || "").trim().toLowerCase();
+    const overdue = isTaskOverdue(task);
+    const dueVal = task?.due_at ?? task?.due_date;
+    const dueKo = dueVal ? formatDueKo(dueVal) : "";
+
+    if (overdue) {
+      let text = dueKo === "오늘" ? "오늘 마감 · 기한 지남" : (dueKo || "기한 지남");
+      if (statusLower === "running") text += " · 하는 중";
+      else if (statusLower === "blocked") text += " · 막힘";
+      return { text, tone: "overdue" };
+    }
+    if (statusLower === "running") {
+      const duePart = formatHeroDuePhrase(dueKo);
+      return { text: duePart ? `하는 중 · ${duePart}` : "하는 중", tone: "running" };
+    }
+    if (statusLower === "blocked") {
+      const duePart = formatHeroDuePhrase(dueKo);
+      return { text: duePart ? `막힘 · ${duePart}` : "막혀 있어요", tone: "overdue" };
+    }
+    if (dueKo) {
+      return { text: formatHeroDuePhrase(dueKo), tone: "normal" };
+    }
+    if (isAssignedToAgent(task)) {
+      return { text: `${withSubjectParticle(getAgentDisplayName(task))} 맡았어요`, tone: "normal" };
+    }
+    return { text: "지금 시작할 수 있어요", tone: "normal" };
+  }
+
+  function getCompactRowCue(task) {
+    const statusLower = String(task?.status || "").trim().toLowerCase();
+    const overdue = isTaskOverdue(task);
+    const dueVal = task?.due_at ?? task?.due_date;
+    const dueKo = dueVal ? formatDueKo(dueVal) : "";
+    if (overdue) return { text: dueKo === "오늘" ? "기한 지남" : (dueKo || "기한 지남"), tone: "overdue" };
+    if (statusLower === "running") return { text: "하는 중", tone: "running" };
+    if (statusLower === "blocked") return { text: "막힘", tone: "blocked" };
+    if (dueKo) return { text: dueKo, tone: "normal" };
+    if (isAssignedToAgent(task)) return { text: "에이전트", tone: "normal" };
+    return { text: "시작 전", tone: "normal" };
+  }
+
   function getPrimaryActionSpec(statusLower) {
     if (CLOSED_STATUSES.has(statusLower) || OWNER_REVIEW_STATUSES.has(statusLower)) {
       return null;
@@ -864,6 +982,7 @@
         label: "다 했어요",
         payload: { status: "verifying" },
         notice: OWNER_CONFIRM_NOTICE,
+        opensCompleteSheet: true,
       };
     }
     if (statusLower === "blocked") {
@@ -871,12 +990,14 @@
         label: "다시 시작하기",
         payload: { status: "running" },
         notice: "다시 시작했습니다.",
+        opensCompleteSheet: false,
       };
     }
     return {
       label: "시작하기",
       payload: { status: "running" },
       notice: "할일을 시작했습니다.",
+      opensCompleteSheet: false,
     };
   }
 
@@ -943,9 +1064,36 @@
     return fallback;
   }
 
+  function getAccountMenuItems() {
+    const menu = $("accountMenu");
+    if (!menu) return [];
+    return Array.from(menu.querySelectorAll('[role="menuitem"]')).filter((node) => !node.disabled && !node.hidden);
+  }
+
+  function setAccountMenuOpen(open, options = {}) {
+    const menu = $("accountMenu");
+    const trigger = $("accountMenuBtn");
+    if (!menu || !trigger) return;
+    const nextOpen = Boolean(open) && !state.signedOut;
+    state.accountMenuOpen = nextOpen;
+    menu.hidden = !nextOpen;
+    trigger.setAttribute("aria-expanded", String(nextOpen));
+    if (nextOpen) {
+      updateRefreshStatus();
+      const items = getAccountMenuItems();
+      if (items.length > 0 && options.focusItem) {
+        const target = options.focusItem === "last" ? items[items.length - 1] : items[0];
+        target.focus();
+      }
+    } else if (options.restoreFocus && isFocusableVisibleMe(trigger)) {
+      trigger.focus();
+    }
+  }
+
   function setSignedOut(message) {
     clearSlowLoadHintTimer();
     state.signedOut = true;
+    setAccountMenuOpen(false);
     closeDrawer({ skipFocusRestore: true });
     $("workspaceView").hidden = true;
     $("authView").hidden = false;
@@ -954,16 +1102,16 @@
     $("greetingHeading").textContent = "내 할일";
     $("summaryLine").textContent = "로그인이 필요합니다";
     $("refreshStatus").textContent = "";
-    $("logoutBtn").hidden = true;
-    $("refreshBtn").hidden = true;
+    const wrap = $("accountMenuWrap");
+    if (wrap) wrap.hidden = true;
   }
 
   function setSignedIn() {
     state.signedOut = false;
     $("workspaceView").hidden = false;
     $("authView").hidden = true;
-    $("logoutBtn").hidden = false;
-    $("refreshBtn").hidden = false;
+    const wrap = $("accountMenuWrap");
+    if (wrap) wrap.hidden = false;
   }
 
   function switchTab(tab) {
@@ -989,7 +1137,11 @@
     if (Array.isArray(data.devices)) {
       state.devices = data.devices;
     }
-    $("greetingHeading").textContent = `안녕하세요, ${state.profile.displayName}님`;
+    $("greetingHeading").textContent = "내 할일";
+    const menuNameEl = $("accountMenuName");
+    if (menuNameEl) menuNameEl.textContent = state.profile.displayName;
+    const menuBtnEl = $("accountMenuBtn");
+    if (menuBtnEl) menuBtnEl.setAttribute("aria-label", `${state.profile.displayName} 계정 메뉴`);
     document.title = `${state.profile.displayName}님의 할일 — peers-team`;
   }
 
@@ -1016,7 +1168,9 @@
       top.appendChild(idSpan);
     }
     if (overdue) top.appendChild(el("span", "overdue-badge", "기한 지남"));
-    if (task.priority) top.appendChild(el("span", "task-meta-chip", labelForPriority(task.priority)));
+    if (shouldShowPriorityBadge(task.priority)) {
+      top.appendChild(el("span", "task-meta-chip", labelForPriority(task.priority)));
+    }
     const scope = String(task.project_name || task.project_id || "").trim();
     if (scope) top.appendChild(el("span", "task-meta-chip", scope));
     btn.appendChild(top);
@@ -1057,6 +1211,158 @@
       openTaskDrawer(id, btn);
     });
     return btn;
+  }
+
+  function renderCompactTodoRow(task) {
+    const id = taskIdOf(task);
+    const groupKey = groupForStatus(task.status);
+    const overdue = isTaskOverdue(task);
+    const row = el("button", "task-row-compact");
+    row.type = "button";
+    row.dataset.taskId = id;
+    if (state.selectedTaskId === id) {
+      row.classList.add("is-selected");
+    }
+
+    const dotClass = overdue ? "row-status-dot is-overdue" : `row-status-dot is-${groupKey}`;
+    const dot = el("span", dotClass);
+    dot.setAttribute("aria-hidden", "true");
+    row.appendChild(dot);
+
+    if (shouldShowPriorityBadge(task.priority)) {
+      row.appendChild(el("span", "row-urgent-tag", labelForPriority(task.priority)));
+    }
+
+    row.appendChild(el("span", "task-row-title", String(task.title || "(제목 없음)")));
+
+    const cue = getCompactRowCue(task);
+    const cueEl = el("span", cue.tone === "normal" ? "task-row-cue" : `task-row-cue is-${cue.tone}`, cue.text);
+    const dueVal = task.due_at ?? task.due_date;
+    if (dueVal) {
+      const exactDue = formatDateTime(dueVal);
+      if (exactDue) cueEl.title = exactDue;
+    }
+    row.appendChild(cueEl);
+
+    row.addEventListener("click", () => {
+      openTaskDrawer(id, row);
+    });
+    return row;
+  }
+
+  function renderHeroTaskCard(task) {
+    const id = taskIdOf(task);
+    const statusLower = String(task?.status || "queued").trim().toLowerCase();
+    const overdue = isTaskOverdue(task);
+    const assignedToAgent = isAssignedToAgent(task);
+
+    const cardClasses = ["hero-card"];
+    if (overdue) cardClasses.push("is-overdue");
+    else if (statusLower === "running") cardClasses.push("is-running");
+    else if (statusLower === "blocked") cardClasses.push("is-blocked");
+
+    const card = el("article", cardClasses.join(" "));
+    card.dataset.taskId = id;
+    card.setAttribute("aria-label", "먼저 할 일");
+
+    const eyebrow = el("div", "hero-card-eyebrow");
+    eyebrow.appendChild(el("span", "hero-label", "먼저 할 일"));
+    if (shouldShowPriorityBadge(task.priority)) {
+      eyebrow.appendChild(el("span", "hero-urgent-badge", labelForPriority(task.priority)));
+    }
+    card.appendChild(eyebrow);
+
+    const titleBtn = el("button", "hero-title-btn", String(task.title || "(제목 없음)"));
+    titleBtn.type = "button";
+    titleBtn.dataset.taskId = id;
+    titleBtn.addEventListener("click", () => {
+      openTaskDrawer(id, titleBtn);
+    });
+    card.appendChild(titleBtn);
+
+    const why = getHeroWhyReason(task);
+    const reasonClass = why.tone === "normal" ? "hero-reason" : `hero-reason is-${why.tone}`;
+    const reasonEl = el("p", reasonClass, why.text);
+    const dueVal = task.due_at ?? task.due_date;
+    if (dueVal) {
+      const exactDue = formatDateTime(dueVal);
+      if (exactDue) reasonEl.title = exactDue;
+    }
+    card.appendChild(reasonEl);
+
+    const ctaRow = el("div", "hero-cta-row");
+    const spec = assignedToAgent ? null : getPrimaryActionSpec(statusLower);
+    const ctaBtn = el("button", "btn btn-primary hero-cta-btn");
+    ctaBtn.type = "button";
+    if (spec) {
+      ctaBtn.textContent = spec.label;
+      ctaBtn.disabled = state.heroActionInFlight;
+      ctaBtn.addEventListener("click", () => {
+        if (spec.opensCompleteSheet) {
+          openTaskDrawer(id, ctaBtn, { openCompleteForm: true });
+        } else {
+          runHeroPrimaryAction(id, spec);
+        }
+      });
+    } else {
+      ctaBtn.textContent = "내용 보기";
+      ctaBtn.addEventListener("click", () => {
+        openTaskDrawer(id, ctaBtn);
+      });
+    }
+    ctaRow.appendChild(ctaBtn);
+    card.appendChild(ctaRow);
+
+    if (state.heroActionError && state.heroActionErrorTaskId === id) {
+      const errEl = el("p", "inline-error hero-error", state.heroActionError);
+      errEl.setAttribute("role", "alert");
+      card.appendChild(errEl);
+    }
+
+    return card;
+  }
+
+  async function runHeroPrimaryAction(id, spec) {
+    if (!id || !spec || state.heroActionInFlight) return;
+    state.heroActionInFlight = true;
+    state.heroActionError = "";
+    state.heroActionErrorTaskId = "";
+    renderTasks();
+    try {
+      const res = await apiFetch(`/api/me/tasks/${encodeURIComponent(id)}/status`, {
+        method: "POST",
+        body: JSON.stringify(spec.payload),
+      });
+      if (res.status === 401) {
+        setSignedOut();
+        return;
+      }
+      if (!res.ok) {
+        state.heroActionError = errorTextFrom(res.data, "상태를 바꾸지 못했습니다.");
+        state.heroActionErrorTaskId = id;
+        return;
+      }
+      if (res.data && typeof res.data === "object") {
+        const updatedTask = res.data.task && typeof res.data.task === "object" ? res.data.task : res.data;
+        if (taskIdOf(updatedTask)) {
+          const idx = state.tasks.findIndex((t) => taskIdOf(t) === id);
+          if (idx >= 0) state.tasks[idx] = { ...state.tasks[idx], ...updatedTask };
+          state.taskDetails.set(id, { ...(state.taskDetails.get(id) || {}), ...updatedTask });
+        }
+      }
+      if (spec.notice) {
+        state.lastNoticeByTask.set(id, spec.notice);
+      }
+      renderTasks();
+      await refreshTasks({ silent: true });
+    } catch (err) {
+      const info = describeHubDisconnectKo(err);
+      state.heroActionError = `${info.headline} · ${info.retryNotice}`;
+      state.heroActionErrorTaskId = id;
+    } finally {
+      state.heroActionInFlight = false;
+      if (!state.signedOut) renderTasks();
+    }
   }
 
   function isImeComposing(e) {
@@ -1111,7 +1417,7 @@
     let listIndex = -1;
     if (listEl && listEl.id) {
       listId = listEl.id;
-      const cards = Array.from(listEl.querySelectorAll(".task-card"));
+      const cards = Array.from(listEl.querySelectorAll(".task-card, .task-row-compact"));
       listIndex = cards.indexOf(ae);
     }
     let selection = null;
@@ -1153,13 +1459,15 @@
       if (byId && panel.contains(byId) && isFocusableVisibleMe(byId)) target = byId;
     }
     if (!target && snap.taskId) {
-      const byTask = panel.querySelector(`.task-card[data-task-id="${cssEscMe(snap.taskId)}"]`);
+      const byTask = panel.querySelector(
+        `.hero-title-btn[data-task-id="${cssEscMe(snap.taskId)}"], .task-row-compact[data-task-id="${cssEscMe(snap.taskId)}"], .task-card[data-task-id="${cssEscMe(snap.taskId)}"]`
+      );
       if (isFocusableVisibleMe(byTask)) target = byTask;
     }
     if (!target && snap.listId && snap.listIndex >= 0) {
       const listEl = $(snap.listId);
       if (listEl && !listEl.hidden) {
-        const cards = Array.from(listEl.querySelectorAll(".task-card")).filter((c) => isFocusableVisibleMe(c));
+        const cards = Array.from(listEl.querySelectorAll(".task-card, .task-row-compact")).filter((c) => isFocusableVisibleMe(c));
         if (cards.length > 0) {
           target = cards[Math.min(snap.listIndex, cards.length - 1)];
         }
@@ -1221,54 +1529,64 @@
       }
     }
 
-    const todoRank = (t) => {
-      const st = String(t?.status || "").trim().toLowerCase();
-      if (st === "running") return 0;
-      if (st === "blocked") return 1;
-      return 2;
-    };
-    todoItems.sort((a, b) => {
-      const rDiff = todoRank(a.task) - todoRank(b.task);
-      if (rDiff !== 0) return rDiff;
-      return Number(isTaskOverdue(b.task)) - Number(isTaskOverdue(a.task));
-    });
+    todoItems.sort(compareTodoUrgency);
 
     const total = todoItems.length + waitingOthersItems.length;
     const closedCount = closedTasks.length;
 
-    $("tabTasksCount").textContent = String(total);
-    $("statTodo").textContent = String(todoItems.length);
-    $("statWaitingOthers").textContent = String(waitingOthersItems.length);
-    $("statClosed").textContent = String(closedCount);
+    const heroItem = todoItems.length > 0 ? todoItems[0] : null;
+    const remainingTodoItems = todoItems.length > 1 ? todoItems.slice(1) : [];
 
-    let summary = `총 ${total}건 · 할 차례 ${todoItems.length} · 다른 사람을 기다리는 중 ${waitingOthersItems.length}`;
+    $("tabTasksCount").textContent = String(total);
+    const countHeading = $("tasksCountHeading");
+    if (countHeading) {
+      countHeading.textContent = `할 일 ${total}개`;
+    }
+
+    let summary = `할 일 ${total}개 · 할 차례 ${todoItems.length} · 다른 사람을 기다리는 중 ${waitingOthersItems.length}`;
     if (overdueCount > 0) {
       summary += ` · 기한 지남 ${overdueCount}`;
     }
     $("summaryLine").textContent = summary;
 
-    const statsGridEl = $("statsGrid");
-    if (statsGridEl) statsGridEl.hidden = false;
+    const overviewHead = $("tasksOverviewHead");
+    if (overviewHead) overviewHead.hidden = total === 0 && closedCount === 0;
     $("loadingSkeleton").hidden = true;
     $("emptyAllView").hidden = total > 0 || closedCount > 0;
     $("emptyActiveNotice").hidden = !(total === 0 && closedCount > 0);
-    $("taskSections").hidden = total === 0;
 
-    $("count-todo").textContent = String(todoItems.length);
+    const heroSlot = $("heroTaskSlot");
+    if (heroSlot) {
+      if (heroItem) {
+        heroSlot.replaceChildren(renderHeroTaskCard(heroItem.task));
+        heroSlot.hidden = false;
+      } else {
+        heroSlot.replaceChildren();
+        heroSlot.hidden = true;
+      }
+    }
+
+    const showTodoList = remainingTodoItems.length > 0;
+    const showWaitingList = waitingOthersItems.length > 0;
+    $("taskSections").hidden = !(showTodoList || showWaitingList);
+
+    $("section-todo").hidden = !showTodoList;
+    $("count-todo").textContent = String(remainingTodoItems.length);
     const todoFrag = document.createDocumentFragment();
-    for (const item of todoItems) {
-      todoFrag.appendChild(renderTaskCard(item.task, item.cls));
+    for (const item of remainingTodoItems) {
+      todoFrag.appendChild(renderCompactTodoRow(item.task));
     }
     $("list-todo").replaceChildren(todoFrag);
-    $("empty-todo").hidden = todoItems.length > 0;
+    $("empty-todo").hidden = true;
 
+    $("section-waiting-others").hidden = !showWaitingList;
     $("count-waiting-others").textContent = String(waitingOthersItems.length);
     const waitingFrag = document.createDocumentFragment();
     for (const item of waitingOthersItems) {
       waitingFrag.appendChild(renderTaskCard(item.task, item.cls));
     }
     $("list-waiting-others").replaceChildren(waitingFrag);
-    $("empty-waiting-others").hidden = waitingOthersItems.length > 0;
+    $("empty-waiting-others").hidden = true;
 
     closedTasks.sort((a, b) => {
       const aMs = parseTimestamp(a.closed_at ?? a.done_at ?? a.completed_at ?? a.updated_at ?? a.created_at) ?? 0;
@@ -1451,9 +1769,9 @@
     const clFrag = document.createDocumentFragment();
     for (const item of checklist) {
       const li = el("li", "checklist-item");
-      const mark = el("span", item.done ? "check-mark is-done" : "check-mark", item.done ? "✓" : "");
-      mark.setAttribute("aria-hidden", "true");
-      li.appendChild(mark);
+      const dot = el("span", item.done ? "checklist-dot is-done" : "checklist-dot");
+      dot.setAttribute("aria-hidden", "true");
+      li.appendChild(dot);
       li.appendChild(el("span", "", item.text));
       clFrag.appendChild(li);
     }
@@ -1494,6 +1812,8 @@
     const handToAgentBtn = $("btnHandToAgent");
     const actionsSectionEl = $("drawerActionsSection");
 
+    const completeFormEl = $("completeForm");
+
     if (assignedToAgent) {
       const agentName = getAgentDisplayName(task);
       const subject = withSubjectParticle(agentName);
@@ -1518,8 +1838,12 @@
       handToAgentBtn.hidden = true;
       state.primaryActionSpec = null;
       if (state.blockFormOpenFor === id) state.blockFormOpenFor = null;
+      if (state.completeFormOpenFor === id) state.completeFormOpenFor = null;
       $("blockForm").hidden = true;
+      if (completeFormEl) completeFormEl.hidden = true;
       blockToggleBtn.setAttribute("aria-expanded", "false");
+      primaryBtnEl.removeAttribute("aria-expanded");
+      primaryBtnEl.removeAttribute("aria-controls");
       actionsSectionEl.hidden = false;
     } else if (isClosed) {
       agentNoticeEl.textContent = "";
@@ -1531,8 +1855,12 @@
       handToAgentBtn.hidden = true;
       state.primaryActionSpec = null;
       if (state.blockFormOpenFor === id) state.blockFormOpenFor = null;
+      if (state.completeFormOpenFor === id) state.completeFormOpenFor = null;
       $("blockForm").hidden = true;
+      if (completeFormEl) completeFormEl.hidden = true;
       blockToggleBtn.setAttribute("aria-expanded", "false");
+      primaryBtnEl.removeAttribute("aria-expanded");
+      primaryBtnEl.removeAttribute("aria-controls");
       actionsSectionEl.hidden = true;
     } else if (OWNER_REVIEW_STATUSES.has(statusLower)) {
       agentNoticeEl.textContent = "";
@@ -1545,8 +1873,12 @@
       handToAgentBtn.hidden = true;
       state.primaryActionSpec = null;
       if (state.blockFormOpenFor === id) state.blockFormOpenFor = null;
+      if (state.completeFormOpenFor === id) state.completeFormOpenFor = null;
       $("blockForm").hidden = true;
+      if (completeFormEl) completeFormEl.hidden = true;
       blockToggleBtn.setAttribute("aria-expanded", "false");
+      primaryBtnEl.removeAttribute("aria-expanded");
+      primaryBtnEl.removeAttribute("aria-controls");
       actionsSectionEl.hidden = false;
     } else {
       agentNoticeEl.textContent = "";
@@ -1554,19 +1886,39 @@
       waitingReviewEl.hidden = true;
       const spec = getPrimaryActionSpec(statusLower);
       state.primaryActionSpec = spec;
+      const canShowCompleteSheet = Boolean(spec && spec.opensCompleteSheet);
+      if (!canShowCompleteSheet && state.completeFormOpenFor === id) {
+        state.completeFormOpenFor = null;
+      }
+      const completeOpen = canShowCompleteSheet && state.completeFormOpenFor === id;
       if (spec) {
         primaryBtnEl.textContent = spec.label;
-        primaryBtnEl.disabled = false;
-        primaryWrapEl.hidden = false;
+        primaryBtnEl.disabled = state.completeSubmitInFlight;
+        if (canShowCompleteSheet) {
+          primaryBtnEl.setAttribute("aria-controls", "completeForm");
+          primaryBtnEl.setAttribute("aria-expanded", String(completeOpen));
+        } else {
+          primaryBtnEl.removeAttribute("aria-expanded");
+          primaryBtnEl.removeAttribute("aria-controls");
+        }
+        primaryWrapEl.hidden = completeOpen;
       } else {
         primaryWrapEl.hidden = true;
+        primaryBtnEl.removeAttribute("aria-expanded");
+        primaryBtnEl.removeAttribute("aria-controls");
+      }
+      if (completeFormEl) {
+        completeFormEl.hidden = !completeOpen;
+        if (completeOpen) {
+          renderCompleteCriteria(task, checklist);
+        }
       }
       const canShowBlock = statusLower !== "blocked";
       const canShowHandToAgent = hasConnectedAgentDevice();
       blockToggleBtn.hidden = !canShowBlock;
-      blockToggleBtn.disabled = false;
+      blockToggleBtn.disabled = state.completeSubmitInFlight;
       handToAgentBtn.hidden = !canShowHandToAgent;
-      handToAgentBtn.disabled = false;
+      handToAgentBtn.disabled = state.completeSubmitInFlight;
       secondaryWrapEl.hidden = !(canShowBlock || canShowHandToAgent);
       actionsSectionEl.hidden = false;
       if (!canShowBlock) {
@@ -1582,9 +1934,85 @@
       $("btnBlockToggle").setAttribute("aria-expanded", String(blockOpen));
       $("commentInput").value = state.commentDrafts.get(id) || "";
       $("blockReasonInput").value = state.blockDrafts.get(id) || "";
+      const noteInput = $("completeNoteInput");
+      if (noteInput) noteInput.value = state.completeDrafts.get(id) || "";
       showError("drawerActionError", "");
-      showError("blockError", "");
-      showError("commentError", "");
+      setFieldError("blockReasonInput", "blockError", "");
+      setFieldError("commentInput", "commentError", "");
+      setFieldError("completeNoteInput", "completeError", "");
+    }
+  }
+
+  function renderCompleteCriteria(task, checklist) {
+    const id = taskIdOf(task);
+    const wrap = $("completeCriteriaWrap");
+    const listEl = $("completeCriteriaList");
+    if (!wrap || !listEl) return;
+    if (!Array.isArray(checklist) || checklist.length === 0) {
+      listEl.replaceChildren();
+      wrap.hidden = true;
+      return;
+    }
+    let checkedSet = state.completeChecks.get(id);
+    if (!checkedSet) {
+      checkedSet = new Set();
+      state.completeChecks.set(id, checkedSet);
+    }
+    const frag = document.createDocumentFragment();
+    checklist.forEach((item, idx) => {
+      const li = el("li", "");
+      const checked = checkedSet.has(idx);
+      const toggle = el("button", "complete-check-toggle");
+      toggle.type = "button";
+      toggle.setAttribute("aria-pressed", String(checked));
+      toggle.appendChild(el("span", "complete-check-text", item.text));
+      toggle.appendChild(el("span", "complete-check-state", checked ? "확인함" : "확인"));
+      toggle.addEventListener("click", () => {
+        const nextChecked = !checkedSet.has(idx);
+        if (nextChecked) checkedSet.add(idx);
+        else checkedSet.delete(idx);
+        toggle.setAttribute("aria-pressed", String(nextChecked));
+        const stateEl = toggle.querySelector(".complete-check-state");
+        if (stateEl) stateEl.textContent = nextChecked ? "확인함" : "확인";
+      });
+      li.appendChild(toggle);
+      frag.appendChild(li);
+    });
+    listEl.replaceChildren(frag);
+    wrap.hidden = false;
+  }
+
+  function openCompleteSheet(id) {
+    const task = findTaskById(id);
+    if (!task) return;
+    const statusLower = String(task.status || "").toLowerCase();
+    if (statusLower !== "running" || isAssignedToAgent(task)) return;
+    state.blockFormOpenFor = null;
+    $("blockForm").hidden = true;
+    $("btnBlockToggle").setAttribute("aria-expanded", "false");
+    state.completeFormOpenFor = id;
+    setFieldError("completeNoteInput", "completeError", "");
+    const noteInput = $("completeNoteInput");
+    if (noteInput) noteInput.value = state.completeDrafts.get(id) || "";
+    renderDrawerData(task, { preserveInputs: true });
+    if (noteInput && isFocusableVisibleMe(noteInput)) {
+      noteInput.focus();
+    }
+  }
+
+  function closeCompleteSheet(options = {}) {
+    const id = state.selectedTaskId;
+    state.completeFormOpenFor = null;
+    const form = $("completeForm");
+    if (form) form.hidden = true;
+    setFieldError("completeNoteInput", "completeError", "");
+    const current = id ? findTaskById(id) : null;
+    if (current && !$("taskDrawer").hidden) {
+      renderDrawerData(current, { preserveInputs: true });
+    }
+    if (options.restoreFocus) {
+      const trigger = $("drawerPrimaryActionBtn");
+      if (isFocusableVisibleMe(trigger)) trigger.focus();
     }
   }
 
@@ -1625,18 +2053,29 @@
     }
   }
 
-  function openTaskDrawer(id, triggerEl) {
+  function openTaskDrawer(id, triggerEl, options = {}) {
     const task = findTaskById(id);
     if (!task) return;
     state.lastFocusedBeforeDrawer = triggerEl || document.activeElement;
     state.lastFocusedTaskId = id;
     state.selectedTaskId = id;
+    const statusLower = String(task.status || "").toLowerCase();
+    if (options.openCompleteForm && statusLower === "running" && !isAssignedToAgent(task)) {
+      state.completeFormOpenFor = id;
+      state.blockFormOpenFor = null;
+    } else {
+      state.completeFormOpenFor = null;
+    }
     renderTasks();
     renderDrawerData(task, { preserveInputs: false });
     $("drawerBackdrop").hidden = false;
     $("taskDrawer").hidden = false;
     document.body.classList.add("drawer-open");
-    $("drawerCloseBtn").focus();
+    if (options.openCompleteForm && state.completeFormOpenFor === id && isFocusableVisibleMe($("completeNoteInput"))) {
+      $("completeNoteInput").focus();
+    } else {
+      $("drawerCloseBtn").focus();
+    }
     fetchTaskDetail(id);
   }
 
@@ -1647,15 +2086,18 @@
     const lastTaskId = state.lastFocusedTaskId;
     state.selectedTaskId = null;
     state.blockFormOpenFor = null;
+    state.completeFormOpenFor = null;
     state.lastFocusedTaskId = null;
-    const cards = document.querySelectorAll(".task-card.is-selected");
+    const cards = document.querySelectorAll(".task-card.is-selected, .task-row-compact.is-selected");
     cards.forEach((c) => c.classList.remove("is-selected"));
     if (!options.skipFocusRestore) {
       let restoreEl = state.lastFocusedBeforeDrawer;
       if (!isFocusableVisibleMe(restoreEl) && lastTaskId) {
         const panel = $("panelTasks");
         if (panel && !panel.hidden) {
-          const fallback = panel.querySelector(`.task-card[data-task-id="${cssEscMe(lastTaskId)}"]`);
+          const fallback = panel.querySelector(
+            `.hero-title-btn[data-task-id="${cssEscMe(lastTaskId)}"], .task-row-compact[data-task-id="${cssEscMe(lastTaskId)}"], .task-card[data-task-id="${cssEscMe(lastTaskId)}"]`
+          );
           if (isFocusableVisibleMe(fallback)) restoreEl = fallback;
         }
       }
@@ -1769,8 +2211,8 @@
   }
 
   async function loadInitial() {
-    const statsGridEl = $("statsGrid");
-    if (statsGridEl && !state.loadedOnce) statsGridEl.hidden = true;
+    const overviewHead = $("tasksOverviewHead");
+    if (overviewHead && !state.loadedOnce) overviewHead.hidden = true;
     ensureSlowLoadHint();
     try {
       const meRes = await apiFetch("/api/me");
@@ -1912,15 +2354,125 @@
     }
   }
 
+  async function handleCompleteSubmit(ev) {
+    ev.preventDefault();
+    const id = state.selectedTaskId;
+    if (!id || state.completeSubmitInFlight) return;
+    const currentTask = findTaskById(id);
+    if (!currentTask || String(currentTask.status || "").toLowerCase() !== "running" || isAssignedToAgent(currentTask)) {
+      return;
+    }
+
+    state.completeSubmitInFlight = true;
+    showError("drawerActionError", "");
+    setFieldError("completeNoteInput", "completeError", "");
+
+    const noteInput = $("completeNoteInput");
+    const note = noteInput ? noteInput.value.trim() : "";
+    const submitBtn = $("btnCompleteSubmit");
+    const cancelBtn = $("btnCompleteCancel");
+    const extraBtns = [$("btnBlockToggle"), $("btnHandToAgent")].filter(Boolean);
+    if (submitBtn) submitBtn.disabled = true;
+    if (cancelBtn) cancelBtn.disabled = true;
+    extraBtns.forEach((b) => { b.disabled = true; });
+
+    try {
+      if (note && state.completePostedNoteByTask.get(id) !== note) {
+        const cRes = await apiFetch(`/api/me/tasks/${encodeURIComponent(id)}/comments`, {
+          method: "POST",
+          body: JSON.stringify({ body: note }),
+        });
+        if (cRes.status === 401) {
+          setSignedOut();
+          return;
+        }
+        if (cRes.status === 403) {
+          setFieldError("completeNoteInput", "completeError", errorTextFrom(cRes.data, "이 작업을 수행할 권한이 없습니다."));
+          await refreshTasks({ silent: true });
+          await fetchTaskDetail(id);
+          return;
+        }
+        if (!cRes.ok) {
+          setFieldError("completeNoteInput", "completeError", errorTextFrom(cRes.data, "메모를 남기지 못했습니다. 다시 시도해 주세요."));
+          return;
+        }
+        state.completePostedNoteByTask.set(id, note);
+        state.completeDrafts.delete(id);
+        if (noteInput) noteInput.value = "";
+        if (cRes.data && typeof cRes.data === "object") {
+          const cur = state.taskDetails.get(id) || findTaskById(id) || {};
+          const prevComments = Array.isArray(cur.comments) ? cur.comments : [];
+          const newComment = cRes.data.comment || {
+            author: state.profile?.displayName || "나",
+            body: note,
+            created_at: Date.now(),
+          };
+          state.taskDetails.set(id, { ...cur, comments: [...prevComments, newComment] });
+        }
+      }
+
+      const sRes = await apiFetch(`/api/me/tasks/${encodeURIComponent(id)}/status`, {
+        method: "POST",
+        body: JSON.stringify({ status: "verifying" }),
+      });
+      if (sRes.status === 401) {
+        setSignedOut();
+        return;
+      }
+      if (sRes.status === 403) {
+        setFieldError("completeNoteInput", "completeError", errorTextFrom(sRes.data, "이 작업을 수행할 권한이 없습니다."));
+        await refreshTasks({ silent: true });
+        await fetchTaskDetail(id);
+        return;
+      }
+      if (!sRes.ok) {
+        setFieldError("completeNoteInput", "completeError", errorTextFrom(sRes.data, "상태를 바꾸지 못했습니다. 다시 시도해 주세요."));
+        return;
+      }
+      if (sRes.data && typeof sRes.data === "object") {
+        const updatedTask = sRes.data.task && typeof sRes.data.task === "object" ? sRes.data.task : sRes.data;
+        if (taskIdOf(updatedTask)) {
+          const idx = state.tasks.findIndex((t) => taskIdOf(t) === id);
+          if (idx >= 0) state.tasks[idx] = { ...state.tasks[idx], ...updatedTask };
+          state.taskDetails.set(id, { ...(state.taskDetails.get(id) || {}), ...updatedTask });
+        }
+      }
+
+      state.completeFormOpenFor = null;
+      state.completeDrafts.delete(id);
+      state.completeChecks.delete(id);
+      state.completePostedNoteByTask.delete(id);
+      state.lastNoticeByTask.set(id, OWNER_CONFIRM_NOTICE);
+      if (noteInput) noteInput.value = "";
+      const form = $("completeForm");
+      if (form) form.hidden = true;
+      renderTasks();
+      await refreshTasks({ silent: true });
+      await fetchTaskDetail(id);
+    } catch (err) {
+      const info = describeHubDisconnectKo(err);
+      setFieldError("completeNoteInput", "completeError", `${info.headline} · ${info.retryNotice}`);
+    } finally {
+      state.completeSubmitInFlight = false;
+      if (submitBtn) submitBtn.disabled = false;
+      if (cancelBtn) cancelBtn.disabled = false;
+      extraBtns.forEach((b) => { b.disabled = false; });
+      const current = findTaskById(id);
+      if (current && state.selectedTaskId === id && !$("taskDrawer").hidden) {
+        renderDrawerData(current, { preserveInputs: true });
+      }
+    }
+  }
+
   async function handleCommentSubmit(ev) {
     ev.preventDefault();
     const id = state.selectedTaskId;
     if (!id) return;
-    showError("commentError", "");
+    setFieldError("commentInput", "commentError", "");
     const input = $("commentInput");
     const body = input.value.trim();
     if (!body) {
-      showError("commentError", "댓글 내용을 입력해 주세요.");
+      setFieldError("commentInput", "commentError", "댓글 내용을 입력해 주세요.");
       input.focus();
       return;
     }
@@ -2062,21 +2614,72 @@
       $("deviceNameInput").focus();
     });
 
-    $("refreshBtn").addEventListener("click", () => refreshTasks({ includeDetail: true }));
-    $("logoutBtn").addEventListener("click", handleLogout);
+    const accountMenuBtn = $("accountMenuBtn");
+    const accountMenu = $("accountMenu");
+    if (accountMenuBtn && accountMenu) {
+      accountMenuBtn.addEventListener("click", () => {
+        setAccountMenuOpen(!state.accountMenuOpen, { focusItem: state.accountMenuOpen ? null : "first" });
+      });
+      accountMenuBtn.addEventListener("keydown", (ev) => {
+        if (isImeComposing(ev)) return;
+        if (ev.key === "ArrowDown") {
+          ev.preventDefault();
+          setAccountMenuOpen(true, { focusItem: "first" });
+        } else if (ev.key === "ArrowUp") {
+          ev.preventDefault();
+          setAccountMenuOpen(true, { focusItem: "last" });
+        } else if (ev.key === "Escape" && state.accountMenuOpen) {
+          ev.preventDefault();
+          setAccountMenuOpen(false, { restoreFocus: true });
+        }
+      });
+      accountMenu.addEventListener("keydown", (ev) => {
+        if (isImeComposing(ev)) return;
+        const items = getAccountMenuItems();
+        if (items.length === 0) return;
+        const idx = items.indexOf(document.activeElement);
+        if (ev.key === "ArrowDown") {
+          ev.preventDefault();
+          items[(idx + 1) % items.length].focus();
+        } else if (ev.key === "ArrowUp") {
+          ev.preventDefault();
+          items[(idx - 1 + items.length) % items.length].focus();
+        } else if (ev.key === "Home") {
+          ev.preventDefault();
+          items[0].focus();
+        } else if (ev.key === "End") {
+          ev.preventDefault();
+          items[items.length - 1].focus();
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          setAccountMenuOpen(false, { restoreFocus: true });
+        } else if (ev.key === "Tab") {
+          setAccountMenuOpen(false);
+        }
+      });
+      document.addEventListener("click", (ev) => {
+        if (!state.accountMenuOpen) return;
+        const wrap = $("accountMenuWrap");
+        if (wrap && !wrap.contains(ev.target)) {
+          setAccountMenuOpen(false);
+        }
+      });
+    }
+
+    const menuRefreshBtn = $("menuRefreshBtn");
+    if (menuRefreshBtn) {
+      menuRefreshBtn.addEventListener("click", () => {
+        setAccountMenuOpen(false, { restoreFocus: true });
+        refreshTasks({ includeDetail: true });
+      });
+    }
+    $("logoutBtn").addEventListener("click", () => {
+      setAccountMenuOpen(false);
+      handleLogout();
+    });
     $("closedMoreBtn").addEventListener("click", () => {
       state.closedVisibleCount += CLOSED_PAGE_SIZE;
       renderTasks();
-    });
-
-    document.querySelectorAll(".stat-card[data-scroll-target]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const target = $(btn.dataset.scrollTarget);
-        if (target && !target.hidden) {
-          if (target.tagName === "DETAILS") target.open = true;
-          target.scrollIntoView({ behavior: "auto", block: "start" });
-        }
-      });
     });
 
     $("drawerBackdrop").addEventListener("click", () => closeDrawer());
@@ -2084,9 +2687,29 @@
 
     document.addEventListener("keydown", (ev) => {
       if (isImeComposing(ev)) return;
+      if (ev.key === "Escape" && state.accountMenuOpen) {
+        ev.preventDefault();
+        setAccountMenuOpen(false, { restoreFocus: true });
+        return;
+      }
       const drawer = $("taskDrawer");
       if (!drawer || drawer.hidden) return;
       if (ev.key === "Escape") {
+        ev.preventDefault();
+        const completeForm = $("completeForm");
+        const blockForm = $("blockForm");
+        if (completeForm && !completeForm.hidden) {
+          closeCompleteSheet({ restoreFocus: true });
+          return;
+        }
+        if (blockForm && !blockForm.hidden) {
+          state.blockFormOpenFor = null;
+          blockForm.hidden = true;
+          $("btnBlockToggle").setAttribute("aria-expanded", "false");
+          setFieldError("blockReasonInput", "blockError", "");
+          if (isFocusableVisibleMe($("btnBlockToggle"))) $("btnBlockToggle").focus();
+          return;
+        }
         closeDrawer();
         return;
       }
@@ -2114,12 +2737,26 @@
     };
     $("blockReasonInput").addEventListener("keydown", guardImeEnterSubmit);
     $("deviceNameInput").addEventListener("keydown", guardImeEnterSubmit);
+    $("completeNoteInput").addEventListener("keydown", guardImeEnterSubmit);
 
     $("drawerPrimaryActionBtn").addEventListener("click", () => {
       const spec = state.primaryActionSpec;
       if (!spec) return;
+      if (spec.opensCompleteSheet && state.selectedTaskId) {
+        openCompleteSheet(state.selectedTaskId);
+        return;
+      }
       updateTaskStatus(spec.payload, spec.notice);
     });
+
+    $("completeNoteInput").addEventListener("input", () => {
+      if (state.selectedTaskId) {
+        state.completeDrafts.set(state.selectedTaskId, $("completeNoteInput").value);
+      }
+      setFieldError("completeNoteInput", "completeError", "");
+    });
+    $("completeForm").addEventListener("submit", handleCompleteSubmit);
+    $("btnCompleteCancel").addEventListener("click", () => closeCompleteSheet({ restoreFocus: true }));
 
     $("btnBlockToggle").addEventListener("click", () => {
       const id = state.selectedTaskId;
@@ -2130,28 +2767,34 @@
       }
       const form = $("blockForm");
       const openNow = form.hidden;
+      if (openNow && state.completeFormOpenFor === id) {
+        state.completeFormOpenFor = null;
+        $("completeForm").hidden = true;
+      }
       form.hidden = !openNow;
       state.blockFormOpenFor = openNow ? id : null;
       $("btnBlockToggle").setAttribute("aria-expanded", String(openNow));
-      showError("blockError", "");
+      setFieldError("blockReasonInput", "blockError", "");
       if (openNow) {
         $("blockReasonInput").value = state.blockDrafts.get(id) || "";
         $("blockReasonInput").focus();
       }
+      if (currentTask) renderDrawerData(currentTask, { preserveInputs: true });
     });
 
     $("btnBlockCancel").addEventListener("click", () => {
       state.blockFormOpenFor = null;
       $("blockForm").hidden = true;
       $("btnBlockToggle").setAttribute("aria-expanded", "false");
-      showError("blockError", "");
+      setFieldError("blockReasonInput", "blockError", "");
+      if (isFocusableVisibleMe($("btnBlockToggle"))) $("btnBlockToggle").focus();
     });
 
     $("blockReasonInput").addEventListener("input", () => {
       if (state.selectedTaskId) {
         state.blockDrafts.set(state.selectedTaskId, $("blockReasonInput").value);
       }
-      showError("blockError", "");
+      setFieldError("blockReasonInput", "blockError", "");
     });
 
     $("blockForm").addEventListener("submit", async (ev) => {
@@ -2163,7 +2806,7 @@
       }
       const reason = $("blockReasonInput").value.trim();
       if (!reason) {
-        showError("blockError", "막힌 이유를 한 줄로 입력해 주세요.");
+        setFieldError("blockReasonInput", "blockError", "막힌 이유를 한 줄로 입력해 주세요.");
         $("blockReasonInput").focus();
         return;
       }
@@ -2176,7 +2819,7 @@
       if (state.selectedTaskId) {
         state.commentDrafts.set(state.selectedTaskId, $("commentInput").value);
       }
-      showError("commentError", "");
+      setFieldError("commentInput", "commentError", "");
     });
 
     $("commentForm").addEventListener("submit", handleCommentSubmit);
