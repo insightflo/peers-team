@@ -71,6 +71,8 @@
     detailLatestSeqByTask: new Map(),
     signedOut: false,
     loadedOnce: false,
+    loadStartedAt: Date.now(),
+    slowHintTimerId: null,
     refreshInFlight: false,
     lastRefreshedAt: 0,
     lastFocusedBeforeDrawer: null,
@@ -91,12 +93,107 @@
     const node = $(id);
     if (!node) return;
     if (!msg) {
-      node.textContent = "";
+      node.replaceChildren();
       node.hidden = true;
       return;
     }
     node.textContent = String(msg);
     node.hidden = false;
+  }
+
+  function describeHubDisconnectKo(err, opts = {}) {
+    const rawDetail = (typeof err === "string"
+      ? err
+      : (err && typeof err.message === "string" ? err.message : String(err || ""))).trim();
+    const statusNum = (err && typeof err === "object" && err.status !== undefined && err.status !== null && err.status !== "")
+      ? Number(err.status)
+      : NaN;
+    const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+    const is5xx = (Number.isFinite(statusNum) && statusNum >= 500 && statusNum < 600)
+      || /\bHTTP\s*5\d{2}\b|\b50[0-9]\b|\b5[1-9]\d\b/i.test(rawDetail);
+    let headline = "허브 컴퓨터가 응답하지 않아요";
+    if (isOffline) headline = "인터넷이 끊겼어요";
+    else if (is5xx) headline = "허브에 문제가 생겼어요";
+
+    const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+    const lastOkAt = Number(opts.lastOkAt ?? state.lastRefreshedAt ?? 0);
+    let snapshotLabel = "";
+    let snapshotTitle = "";
+    if (Number.isFinite(lastOkAt) && lastOkAt > 0) {
+      const elapsed = formatElapsedKo(Math.max(0, nowMs - lastOkAt), "ms");
+      snapshotLabel = elapsed === "방금" ? "방금 모습" : `${elapsed} 전 모습`;
+      snapshotTitle = formatDateTime(lastOkAt);
+    }
+    return {
+      headline,
+      snapshotLabel,
+      snapshotTitle,
+      retryNotice: "잠시 뒤 자동으로 다시 시도해요.",
+      rawDetail,
+    };
+  }
+
+  function showDisconnectError(id, err, opts = {}) {
+    const node = $(id);
+    if (!node) return;
+    const info = describeHubDisconnectKo(err, opts);
+    const wrap = el("span", "pt-disconnect-msg");
+    wrap.setAttribute("role", "status");
+    wrap.setAttribute("aria-live", "polite");
+
+    const main = el("span", "pt-disconnect-main");
+    main.appendChild(el("strong", "", info.headline));
+    if (info.snapshotLabel) {
+      main.appendChild(document.createTextNode(" · "));
+      const snap = el("span", "tabular-nums", info.snapshotLabel);
+      if (info.snapshotTitle) snap.title = info.snapshotTitle;
+      main.appendChild(snap);
+    }
+    main.appendChild(document.createTextNode(` · ${info.retryNotice}`));
+    wrap.appendChild(main);
+
+    if (info.rawDetail) {
+      const details = el("details", "pt-disconnect-details");
+      details.appendChild(el("summary", "", "자세히"));
+      details.appendChild(el("code", "mono", info.rawDetail));
+      wrap.appendChild(details);
+    }
+    node.replaceChildren(wrap);
+    node.hidden = false;
+  }
+
+  function clearSlowLoadHintTimer() {
+    if (state.slowHintTimerId !== null) {
+      clearTimeout(state.slowHintTimerId);
+      state.slowHintTimerId = null;
+    }
+  }
+
+  function ensureSlowLoadHint() {
+    const skel = $("loadingSkeleton");
+    if (!skel || state.loadedOnce) return;
+    skel.classList.add("pt-skeleton");
+    skel.setAttribute("aria-busy", "true");
+    let hint = skel.querySelector("[data-skel-slow-hint='1']");
+    if (!hint) {
+      hint = el("p", "pt-skel-hint", "자료를 불러오는 중이에요. 연결 상태를 확인하고 있어요.");
+      hint.dataset.skelSlowHint = "1";
+      hint.setAttribute("role", "status");
+      hint.setAttribute("aria-live", "polite");
+      hint.hidden = true;
+      skel.appendChild(hint);
+    }
+    clearSlowLoadHintTimer();
+    const elapsed = Math.max(0, Date.now() - state.loadStartedAt);
+    const remaining = Math.max(0, 5000 - elapsed);
+    if (remaining === 0) {
+      hint.hidden = false;
+      return;
+    }
+    state.slowHintTimerId = window.setTimeout(() => {
+      state.slowHintTimerId = null;
+      if (!state.loadedOnce && hint) hint.hidden = false;
+    }, remaining);
   }
 
   function showNotice(id, msg) {
@@ -228,17 +325,67 @@
     return `${hh}:${mm}`;
   }
 
+  function formatDueKo(value, nowMs = Date.now()) {
+    const dueMs = parseTimestamp(value);
+    if (dueMs === null) return "";
+    const d = new Date(dueMs);
+    const n = new Date(Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now());
+    if (Number.isNaN(d.getTime()) || Number.isNaN(n.getTime())) return "";
+    const dueDay = Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000);
+    const nowDay = Math.round(Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()) / 86400000);
+    const diff = dueDay - nowDay;
+    if (diff === 0) return "오늘";
+    if (diff === 1) return "내일";
+    if (diff >= 2 && diff <= 7) return `${diff}일 남음`;
+    if (diff > 7) return `${d.getMonth() + 1}월 ${d.getDate()}일`;
+    if (diff === -1) return "어제 마감";
+    return `${Math.abs(diff)}일 지남`;
+  }
+
+  function formatElapsedKo(msOrMinutes, opts = null) {
+    if (msOrMinutes === null || msOrMinutes === undefined || msOrMinutes === "" || typeof msOrMinutes === "boolean") return "";
+    const explicitUnit = (opts === "min" || opts === "minutes" || (opts && opts.unit === "minutes"))
+      ? "minutes"
+      : ((opts === "ms" || (opts && opts.unit === "ms")) ? "ms" : "");
+    let ms = NaN;
+    if (typeof msOrMinutes === "object") {
+      if (msOrMinutes.minutes !== undefined && msOrMinutes.minutes !== null && msOrMinutes.minutes !== "") {
+        ms = Number(msOrMinutes.minutes) * 60000;
+      } else if (msOrMinutes.ms !== undefined && msOrMinutes.ms !== null && msOrMinutes.ms !== "") {
+        ms = Number(msOrMinutes.ms);
+      }
+    } else {
+      const n = Number(msOrMinutes);
+      if (Number.isFinite(n)) {
+        if (explicitUnit === "minutes") ms = n * 60000;
+        else if (explicitUnit === "ms") ms = n;
+        else ms = n >= 10000 ? n : n * 60000;
+      }
+    }
+    if (!Number.isFinite(ms)) return "";
+    const clamped = Math.max(0, ms);
+    const mins = Math.floor(clamped / 60000);
+    if (mins < 1) return "방금";
+    if (mins < 60) return `${mins}분`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs}시간`;
+    return `${Math.floor(hrs / 24)}일`;
+  }
+
+  function formatDueLabelForCard(value) {
+    const label = formatDueKo(value);
+    if (!label) return "";
+    if (label === "어제 마감" || label.endsWith("남음") || label.endsWith("지남")) return label;
+    return `마감 ${label}`;
+  }
+
   function formatRelativeKo(value) {
     const ms = parseTimestamp(value);
     if (ms === null) return "";
-    const diffMin = Math.floor((Date.now() - ms) / 60000);
-    if (diffMin < 1) return "방금 전";
-    if (diffMin < 60) return `${diffMin}분 전`;
-    const diffHr = Math.floor(diffMin / 60);
-    if (diffHr < 24) return `${diffHr}시간 전`;
-    const diffDay = Math.floor(diffHr / 24);
-    if (diffDay < 7) return `${diffDay}일 전`;
-    return formatDateTime(ms);
+    const diffMs = Math.max(0, Date.now() - ms);
+    if (diffMs >= 7 * 86400000) return formatDateTime(ms);
+    const elapsed = formatElapsedKo(diffMs, "ms");
+    return elapsed === "방금" ? "방금" : `${elapsed} 전`;
   }
 
   function isTaskOverdue(task) {
@@ -675,6 +822,7 @@
   }
 
   function setSignedOut(message) {
+    clearSlowLoadHintTimer();
     state.signedOut = true;
     closeDrawer({ skipFocusRestore: true });
     $("workspaceView").hidden = true;
@@ -759,8 +907,12 @@
     const foot = el("div", "task-card-foot");
     const dueVal = task.due_at ?? task.due_date;
     if (dueVal !== null && dueVal !== undefined && dueVal !== "") {
-      const dueClass = overdue ? "task-meta-due is-overdue" : "task-meta-due";
-      foot.appendChild(el("span", dueClass, `마감 ${formatDate(dueVal)}`));
+      const dueClass = overdue ? "task-meta-due is-overdue tabular-nums" : "task-meta-due tabular-nums";
+      const dueText = formatDueLabelForCard(dueVal) || `마감 ${formatDate(dueVal)}`;
+      const dueSpan = el("span", dueClass, dueText);
+      const exactDue = formatDateTime(dueVal);
+      if (exactDue) dueSpan.title = exactDue;
+      foot.appendChild(dueSpan);
     }
     const areaName = String(task.area_name || task.area_id || "").trim();
     if (areaName) foot.appendChild(el("span", "", areaName));
@@ -952,6 +1104,8 @@
     }
     $("summaryLine").textContent = summary;
 
+    const statsGridEl = $("statsGrid");
+    if (statsGridEl) statsGridEl.hidden = false;
     $("loadingSkeleton").hidden = true;
     $("emptyAllView").hidden = total > 0 || closedCount > 0;
     $("emptyActiveNotice").hidden = !(total === 0 && closedCount > 0);
@@ -1030,9 +1184,17 @@
       const presenceLabel = labelForDeviceStatus(dev.presence);
       if (statusLabel) metaParts.push(statusLabel);
       if (presenceLabel && presenceLabel !== statusLabel) metaParts.push(presenceLabel);
-      if (dev.last_seen_at) metaParts.push(`최근 확인 ${formatDateTime(dev.last_seen_at)}`);
-      else if (dev.created_at) metaParts.push(`등록 ${formatDate(dev.created_at)}`);
-      li.appendChild(el("span", "device-meta", metaParts.join(" · ") || "등록됨"));
+      if (dev.last_seen_at) {
+        const seenAtMs = parseTimestamp(dev.last_seen_at);
+        const seenRel = seenAtMs !== null ? formatRelativeKo(seenAtMs) : formatDateTime(dev.last_seen_at);
+        metaParts.push(`최근 확인 ${seenRel}`);
+      } else if (dev.created_at) {
+        metaParts.push(`등록 ${formatDueKo(dev.created_at) || formatDate(dev.created_at)}`);
+      }
+      const metaEl = el("span", "device-meta tabular-nums", metaParts.join(" · ") || "등록됨");
+      const exactDevTs = dev.last_seen_at ? formatDateTime(dev.last_seen_at) : (dev.created_at ? formatDateTime(dev.created_at) : "");
+      if (exactDevTs) metaEl.title = exactDevTs;
+      li.appendChild(metaEl);
       frag.appendChild(li);
     }
     listEl.replaceChildren(frag);
@@ -1045,11 +1207,18 @@
   }
 
   function updateRefreshStatus() {
+    const statusEl = $("refreshStatus");
+    if (!statusEl) return;
     if (!state.lastRefreshedAt) {
-      $("refreshStatus").textContent = "30초마다 자동 새로고침";
+      statusEl.textContent = "30초마다 자동 새로고침";
+      statusEl.removeAttribute("title");
       return;
     }
-    $("refreshStatus").textContent = `업데이트 ${formatClock(state.lastRefreshedAt)} · 30초 자동 새로고침`;
+    const elapsed = formatElapsedKo(Math.max(0, Date.now() - state.lastRefreshedAt), "ms");
+    const rel = elapsed === "방금" ? "방금 업데이트" : `${elapsed} 전 업데이트`;
+    statusEl.textContent = `${rel} · 30초 자동 새로고침`;
+    const exact = formatDateTime(state.lastRefreshedAt);
+    if (exact) statusEl.title = exact;
   }
 
   function renderDrawerData(task, options = {}) {
@@ -1072,7 +1241,10 @@
 
     const dueEl = $("drawerDue");
     const dueVal = task.due_at ?? task.due_date;
-    dueEl.textContent = dueVal ? formatDate(dueVal) : "-";
+    dueEl.textContent = dueVal ? (formatDueKo(dueVal) || formatDate(dueVal)) : "-";
+    const exactDrawerDue = dueVal ? formatDateTime(dueVal) : "";
+    if (exactDrawerDue) dueEl.title = exactDrawerDue;
+    else dueEl.removeAttribute("title");
     dueEl.classList.toggle("is-overdue", overdue);
 
     $("drawerPriority").textContent = labelForPriority(task.priority) || "-";
@@ -1104,6 +1276,9 @@
         const rfAt = formatRelativeKo(rf.at);
         if (rfAt) metaParts.push(rfAt);
         rfMetaEl.textContent = metaParts.join(" · ");
+        const exactRfAt = rf.at ? formatDateTime(rf.at) : "";
+        if (exactRfAt) rfMetaEl.title = exactRfAt;
+        else rfMetaEl.removeAttribute("title");
         rfMetaEl.hidden = metaParts.length === 0;
         rfEl.hidden = false;
       } else {
@@ -1148,7 +1323,10 @@
         const head = el("div", "timeline-head");
         head.appendChild(el("span", "timeline-author", entry.author));
         if (entry.at) {
-          head.appendChild(el("span", "timeline-time", formatDateTime(entry.at)));
+          const timeEl = el("span", "timeline-time tabular-nums", formatRelativeKo(entry.at) || formatDateTime(entry.at));
+          const exactEntryAt = formatDateTime(entry.at);
+          if (exactEntryAt) timeEl.title = exactEntryAt;
+          head.appendChild(timeEl);
         }
         li.appendChild(head);
         li.appendChild(el("p", "timeline-body", entry.body));
@@ -1313,13 +1491,22 @@
       }
       if (res.status === 403) {
         if (!state.loadedOnce) {
+          clearSlowLoadHintTimer();
           $("loadingSkeleton").hidden = true;
         }
         showError("tasksError", errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
         return;
       }
       if (!res.ok) {
-        showError("tasksError", errorTextFrom(res.data, "할일 목록을 불러오지 못했습니다."));
+        if (!state.loadedOnce) {
+          clearSlowLoadHintTimer();
+          $("loadingSkeleton").hidden = true;
+        }
+        if (res.status >= 500 && res.status < 600) {
+          showDisconnectError("tasksError", { status: res.status, message: errorTextFrom(res.data, `HTTP ${res.status}`) });
+        } else {
+          showError("tasksError", errorTextFrom(res.data, "할일 목록을 불러오지 못했습니다."));
+        }
         return;
       }
       setSignedIn();
@@ -1336,6 +1523,7 @@
           renderDevices();
         }
       }
+      clearSlowLoadHintTimer();
       state.loadedOnce = true;
       state.lastRefreshedAt = Date.now();
       showError("tasksError", "");
@@ -1344,11 +1532,12 @@
       if (includeDetail && state.selectedTaskId && !$("taskDrawer").hidden && !state.signedOut) {
         openTaskIdToRefresh = state.selectedTaskId;
       }
-    } catch {
+    } catch (err) {
       if (!state.loadedOnce) {
+        clearSlowLoadHintTimer();
         $("loadingSkeleton").hidden = true;
       }
-      showError("tasksError", "허브에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+      showDisconnectError("tasksError", err);
     } finally {
       state.refreshInFlight = false;
     }
@@ -1387,6 +1576,9 @@
   }
 
   async function loadInitial() {
+    const statsGridEl = $("statsGrid");
+    if (statsGridEl && !state.loadedOnce) statsGridEl.hidden = true;
+    ensureSlowLoadHint();
     try {
       const meRes = await apiFetch("/api/me");
       if (meRes.status === 401) {
@@ -1463,9 +1655,9 @@
       await refreshTasks({ silent: true });
       await fetchTaskDetail(id);
       return true;
-    } catch {
+    } catch (err) {
       const errId = payload.status === "blocked" ? "blockError" : "drawerActionError";
-      showError(errId, "허브에 연결하지 못했습니다.");
+      showDisconnectError(errId, err);
       return false;
     } finally {
       buttons.forEach((b) => { b.disabled = false; });
@@ -1520,8 +1712,8 @@
       showNotice("drawerNotice", "내 에이전트에게 넘겼습니다.");
       await refreshTasks({ silent: true });
       await fetchTaskDetail(id);
-    } catch {
-      showError("drawerActionError", "허브에 연결하지 못했습니다.");
+    } catch (err) {
+      showDisconnectError("drawerActionError", err);
     } finally {
       const current = findTaskById(id);
       const closed = current ? CLOSED_STATUSES.has(String(current.status || "").toLowerCase()) : false;
@@ -1578,8 +1770,8 @@
       const updated = findTaskById(id);
       if (updated) renderDrawerData(updated, { preserveInputs: true });
       await fetchTaskDetail(id);
-    } catch {
-      showError("commentError", "허브에 연결하지 못했습니다.");
+    } catch (err) {
+      showDisconnectError("commentError", err);
     } finally {
       btn.disabled = false;
     }
@@ -1647,8 +1839,8 @@
       }
       renderDevices();
       refreshDevices();
-    } catch {
-      showError("deviceError", "허브에 연결하지 못했습니다.");
+    } catch (err) {
+      showDisconnectError("deviceError", err);
     } finally {
       btn.disabled = state.devices.length >= (state.maxDevices || MAX_DEVICES_FALLBACK);
     }
@@ -1665,8 +1857,8 @@
         return;
       }
       setSignedOut("로그아웃되었습니다. 다시 보려면 초대 링크로 접속해 주세요.");
-    } catch {
-      showError("topbarError", "허브에 연결하지 못했습니다.");
+    } catch (err) {
+      showDisconnectError("topbarError", err);
     } finally {
       btn.disabled = false;
     }
