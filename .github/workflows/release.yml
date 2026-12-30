@@ -277,8 +277,15 @@ jobs:
           print("GLIBC gate self-test passed (rejected non-WEAK GLIBC_2.39, ignored WEAK GLIBC_2.39).")
 
           all_violations = []
-          for bin_name in ("teamd", "peers-relay", "peers-reporter"):
+          expected_bins = ("teamd", "peers-relay", "peers-reporter")
+          checked_bins = 0
+          for bin_name in expected_bins:
               bin_path = pathlib.Path("target/release") / bin_name
+              if not bin_path.is_file():
+                  msg = f"FAIL: expected binary missing for GLIBC check: {bin_path}"
+                  print(msg, file=sys.stderr)
+                  all_violations.append(msg)
+                  continue
               proc = subprocess.run(
                   ["readelf", "-VW", str(bin_path)],
                   check=True,
@@ -286,15 +293,24 @@ jobs:
                   text=True,
               )
               violations, max_non_weak, weak_over = check_readelf_output(bin_name, proc.stdout)
-              if violations:
+              checked_bins += 1
+              if max_non_weak is None and not violations:
+                  msg = f"FAIL: {bin_name} matched 0 non-WEAK GLIBC entries in .gnu.version_r (refusing to pass silently)"
+                  print(msg, file=sys.stderr)
+                  all_violations.append(msg)
+              elif violations:
                   for v in violations:
                       print(v, file=sys.stderr)
                   all_violations.extend(violations)
               else:
-                  max_str = fmt_ver(max_non_weak) if max_non_weak else "none"
+                  max_str = fmt_ver(max_non_weak)
                   weak_str = ",".join(weak_over) if weak_over else "none"
                   print(f"OK: {bin_name} max_non_weak_glibc={max_str} (weak={weak_str})")
 
+          if checked_bins == 0:
+              raise SystemExit(
+                  f"FAIL: GLIBC check matched 0 binaries in target/release (expected: {', '.join(expected_bins)})"
+              )
           if all_violations:
               sys.exit(1)
           PY
