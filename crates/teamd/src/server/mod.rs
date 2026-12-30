@@ -45,6 +45,7 @@ mod interactions;
 pub(crate) mod limits;
 mod mcp_gateway;
 mod people;
+mod push;
 mod routes_get;
 mod routes_mutate;
 mod routes_post;
@@ -1064,7 +1065,8 @@ fn handle_connection(
         let member_on_flow_route = access.member_person_id().is_some()
             && req.method == "GET"
             && req.path == "/api/team/flow";
-        if !access.is_owner() && !machine_on_access_route && !member_on_flow_route {
+        let on_push_route = req.path.starts_with("/api/push/");
+        if !access.is_owner() && !machine_on_access_route && !member_on_flow_route && !on_push_route {
             let _ = unauthorized_response(&state.auth).write_to(&mut stream);
             return;
         }
@@ -1222,6 +1224,9 @@ fn dispatch_request(
         return resp;
     }
     if let Some(resp) = handle_mcp_gateway_route(req, state, access, effective_required) {
+        return resp;
+    }
+    if let Some(resp) = push::handle_push_route(req, state, access) {
         return resp;
     }
     if req.path == "/mcp" {

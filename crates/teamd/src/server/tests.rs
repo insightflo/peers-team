@@ -11987,3 +11987,235 @@ fn mcp_heartbeat_delivers_pending_notes_and_acks_via_heartbeat() {
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn push_config_defaults_disabled_and_never_exposes_private_key() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+
+    let (status, _, body) =
+        http_json_with_headers("GET", &format!("{base}/api/push/config"), None, &[]);
+    assert_eq!(status, 200);
+    assert_eq!(body["enabled"], json!(false));
+    assert!(body["public_key"].is_null());
+    assert_eq!(body["subject"], json!(push::DEFAULT_VAPID_SUBJECT));
+    assert!(body.get("private_key").is_none());
+
+    // Ensure `VapidConfig` debug formatting never leaks a secret key.
+    let debug_str = format!("{:?}", push::VapidConfig::from_env());
+    assert!(!debug_str.contains("PRIVATE"));
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn push_subscriptions_and_prefs_require_auth_and_roundtrip_for_person_session() {
+    let mut auth = AuthConfig::default();
+    auth.mode = crate::auth::AuthMode::Password;
+    auth.admin_password_hash = Some(crate::auth::hash_password_with_iterations(
+        "pw-test-push",
+        1_000,
+    ));
+    let (handle, dir) = start_test_server_with_auth(false, auth);
+    let base = format!("http://{}", handle.addr());
+
+    // Unauthenticated callers are rejected on every mutable/private push route.
+    let (st_sub_post, _, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/push/subscriptions"),
+        Some(json!({
+            "endpoint": "https://push.example/unauth",
+            "p256dh": "pub",
+            "auth": "sec",
+        })),
+        &[],
+    );
+    assert_eq!(st_sub_post, 401);
+
+    let (st_sub_del, _, _) = http_json_with_headers(
+        "DELETE",
+        &format!("{base}/api/push/subscriptions?endpoint=https://push.example/unauth"),
+        None,
+        &[],
+    );
+    assert_eq!(st_sub_del, 401);
+
+    let (st_prefs_get, _, _) =
+        http_json_with_headers("GET", &format!("{base}/api/push/prefs"), None, &[]);
+    assert_eq!(st_prefs_get, 401);
+
+    let (st_prefs_post, _, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/push/prefs"),
+        Some(json!({"enabled": false})),
+        &[],
+    );
+    assert_eq!(st_prefs_post, 401);
+
+    // Provision a person session cookie directly via core DB helpers.
+    let (person_id, session_token) = {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        let pid = format!("p-push-{}", db::now_ms());
+        conn.execute(
+            "INSERT INTO people (person_id, display_name, status, created_at)
+             VALUES (?1, 'Push Tester', 'active', 1)",
+            [&pid],
+        )
+        .unwrap();
+        let (tok, _) = db::create_person_session(&conn, &pid, db::now_ms()).unwrap();
+        (pid, tok)
+    };
+    let cookie_header = format!("{ME_SESSION_COOKIE_NAME}={session_token}");
+    let auth_headers = [("Cookie", cookie_header.as_str())];
+
+    // Upsert subscription using browser `PushSubscription.toJSON()` keys shape.
+    let endpoint_a = "https://push.example/sub-a";
+    let (st, _, created) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/push/subscriptions"),
+        Some(json!({
+            "endpoint": endpoint_a,
+            "keys": { "p256dh": "p256dh-a", "auth": "auth-a" },
+            "user_agent": "TestBrowser/1.0",
+        })),
+        &auth_headers,
+    );
+    assert_eq!(st, 200);
+    assert_eq!(created["ok"], json!(true));
+    assert_eq!(created["subscription"]["endpoint"], json!(endpoint_a));
+    assert_eq!(created["subscription"]["person_id"], json!(person_id));
+
+    // Delete via query param (true once, false on repeat).
+    let (st, _, del1) = http_json_with_headers(
+        "DELETE",
+        &format!("{base}/api/push/subscriptions?endpoint={endpoint_a}"),
+        None,
+        &auth_headers,
+    );
+    assert_eq!(st, 200);
+    assert_eq!(del1["deleted"], json!(true));
+
+    let (st, _, del2) = http_json_with_headers(
+        "DELETE",
+        &format!("{base}/api/push/subscriptions?endpoint={endpoint_a}"),
+        None,
+        &auth_headers,
+    );
+    assert_eq!(st, 200);
+    assert_eq!(del2["deleted"], json!(false));
+
+    // Upsert using flat shape and delete via JSON body.
+    let endpoint_b = "https://push.example/sub-b";
+    let (st, _, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/push/subscriptions"),
+        Some(json!({
+            "endpoint": endpoint_b,
+            "p256dh": "p256dh-b",
+            "auth": "auth-b",
+        })),
+        &auth_headers,
+    );
+    assert_eq!(st, 200);
+
+    let (st, _, del_body) = http_json_with_headers(
+        "DELETE",
+        &format!("{base}/api/push/subscriptions"),
+        Some(json!({ "endpoint": endpoint_b })),
+        &auth_headers,
+    );
+    assert_eq!(st, 200);
+    assert_eq!(del_body["deleted"], json!(true));
+
+    // Read default prefs, update, and verify persistence.
+    let (st, _, prefs0) =
+        http_json_with_headers("GET", &format!("{base}/api/push/prefs"), None, &auth_headers);
+    assert_eq!(st, 200);
+    assert_eq!(prefs0["principal_key"], json!(format!("person:{person_id}")));
+    assert_eq!(prefs0["enabled"], json!(true));
+    assert!(prefs0["quiet_start_hour"].is_null());
+    assert!(prefs0["quiet_end_hour"].is_null());
+
+    let (st, _, prefs1) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/push/prefs"),
+        Some(json!({
+            "enabled": true,
+            "quiet_start_hour": 22,
+            "quiet_end_hour": 7,
+        })),
+        &auth_headers,
+    );
+    assert_eq!(st, 200);
+    assert_eq!(prefs1["quiet_start_hour"], json!(22));
+    assert_eq!(prefs1["quiet_end_hour"], json!(7));
+
+    let (st, _, prefs2) =
+        http_json_with_headers("GET", &format!("{base}/api/push/prefs"), None, &auth_headers);
+    assert_eq!(st, 200);
+    assert_eq!(prefs2["quiet_start_hour"], json!(22));
+    assert_eq!(prefs2["quiet_end_hour"], json!(7));
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn push_neutral_payload_respects_quiet_hours_and_dedup() {
+    let dir = std::env::temp_dir().join(format!(
+        "teamd-push-helper-{}-{}",
+        std::process::id(),
+        db::now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let conn = db::connect(&dir.join("teamd.db")).unwrap();
+    db::init_db(&conn).unwrap();
+
+    let principal = "person:p-helper";
+    let task_id = "T-push-1";
+    let kind = "approval_needed";
+
+    // Default prefs allow neutral push payload with expected Korean copy.
+    let payload = push::prepare_urgent_push_payload(&conn, principal, task_id, kind, 14)
+        .unwrap()
+        .expect("should allow push before quiet hours or dedup");
+    assert_eq!(payload.body, "확인할 일이 생겼어요");
+
+    // Wrap-around quiet hours (22..7) suppress late night and early morning.
+    db::set_push_prefs(&conn, principal, true, Some(22), Some(7)).unwrap();
+    assert!(
+        push::prepare_urgent_push_payload(&conn, principal, task_id, kind, 23)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        push::prepare_urgent_push_payload(&conn, principal, task_id, kind, 6)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        push::prepare_urgent_push_payload(&conn, principal, task_id, kind, 10)
+            .unwrap()
+            .is_some()
+    );
+
+    // Dedup suppresses repeated alert for the same (principal, task_id, event_kind).
+    assert!(db::record_push_sent(&conn, principal, task_id, kind, db::now_ms()).unwrap());
+    assert!(
+        push::prepare_urgent_push_payload(&conn, principal, task_id, kind, 10)
+            .unwrap()
+            .is_none()
+    );
+
+    // Disabled prefs suppress even a brand new event.
+    db::set_push_prefs(&conn, principal, false, None, None).unwrap();
+    assert!(
+        push::prepare_urgent_push_payload(&conn, principal, task_id, "other_kind", 10)
+            .unwrap()
+            .is_none()
+    );
+
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
