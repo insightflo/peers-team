@@ -2441,6 +2441,7 @@
   }
 
   async function logoutAuth() {
+    if (!confirm('로그아웃할까요?\n다시 들어오려면 대표의 새 링크가 필요해요')) return;
     try {
       await fetch(`${API_BASE}/api/auth/logout`, {
         method: 'POST',
@@ -2977,6 +2978,7 @@
     const p = state.access.pair;
     if (!wrap) return;
     if (!p) { wrap.hidden = true; wrap.innerHTML = ''; return; }
+    const ttlMin = Number(p.ttlMin) > 0 ? Number(p.ttlMin) : 5;
     const svg = renderQrCodeSvg(p.url, { label: `기기 로그인 페어링 QR 코드 (${p.code})` });
     wrap.innerHTML = `
       <div class="acc-qr-box">
@@ -2987,7 +2989,7 @@
           <button type="button" class="acc-btn" id="btnCopyPairCode">코드 복사</button>
           <button type="button" class="acc-btn" id="btnCopyPairLink">페어링 링크 복사</button>
         </div>
-        <p class="acc-note">다른 기기 카메라로 QR을 스캔하거나, 로그인 화면의 “1회용 페어링 코드”에 입력하세요. 코드는 한 번만 사용할 수 있습니다.</p>
+        <p class="acc-note">다른 기기 카메라로 QR을 스캔하거나, 로그인 화면의 “1회용 페어링 코드”에 입력하세요. <strong>${ttlMin}분 유효 · 1회용</strong>입니다.</p>
       </div>`;
     wrap.hidden = false;
     document.getElementById('btnCopyPairCode')?.addEventListener('click', e => copyWithFeedback(p.code, e.currentTarget, document.getElementById('accLive'), '페어링 코드가 복사되었습니다.'));
@@ -3014,17 +3016,19 @@
         return;
       }
       if (btn && btn.dataset) btn.dataset.idemKey = makeIdempotencyKey();
-      const ttl = Number(r.data.ttl_sec) > 0 ? Number(r.data.ttl_sec) : 600;
+      const ttl = Number(r.data.ttl_sec) > 0 ? Number(r.data.ttl_sec) : 300;
+      const ttlMin = Math.max(1, Math.round(ttl / 60));
       const expMs = accTimeMs(r.data.expires_at) || (Date.now() + ttl * 1000);
       const code = normalizePairCode(r.data.code);
       const frag = typeof r.data.pair_fragment === 'string' && /^#pair=[A-Za-z0-9-]{4,16}$/i.test(r.data.pair_fragment) ? r.data.pair_fragment : `#pair=${code}`;
       state.access.pair = {
         code,
+        ttlMin,
         expiresMs: expMs,
         url: `${location.origin === 'null' ? '' : location.origin}${location.pathname}${frag}`
       };
       renderAccessPair();
-      accessLive('1회용 QR과 코드가 발급되었습니다. 10분 안에 사용하세요.');
+      accessLive(`1회용 QR과 코드가 발급되었습니다. ${ttlMin}분 안에 사용하세요.`);
     }, { busyLabel: '발급하는 중…' });
   }
 
@@ -3185,12 +3189,12 @@
         <p class="acc-note" id="accRequireNote" role="status">켜면 로그인하지 않은 기기는 콘솔에 접근할 수 없습니다. 이 기기가 아직 로그인되어 있지 않으면 자동으로 먼저 로그인한 뒤 적용되어 스스로 잠기지 않습니다.</p>
       </section>
       <section class="acc-sec" aria-labelledby="accPairTitle">
-        <h4 id="accPairTitle">다른 기기 로그인 (QR · 1회용 페어링 코드)</h4>
+        <h4 id="accPairTitle">다른 기기에서 열기 (QR · 1회용 페어링 코드)</h4>
         <div class="auth-field">
           <label for="accPairLabelInput">기기 이름 (선택)</label>
           <input id="accPairLabelInput" type="text" maxlength="40" placeholder="예: 내 휴대폰" autocomplete="off" autocapitalize="off" spellcheck="false">
         </div>
-        <button type="button" class="acc-btn primary" id="btnIssuePairCode"><span aria-hidden="true">${f4Icon('phone', 14)}</span> 1회용 QR · 코드 발급 (10분)</button>
+        <button type="button" class="acc-btn primary" id="btnIssuePairCode"><span aria-hidden="true">${f4Icon('phone', 14)}</span> 1회용 QR · 코드 발급 (5분)</button>
         <div class="auth-error" id="accPairError" role="alert" hidden></div>
         <div id="accPairResult" hidden></div>
       </section>

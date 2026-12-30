@@ -93,6 +93,11 @@
     awayNewlyUnblockedIds: new Set(),
     awayLoadedForKey: "",
     awayUnreadCount: 0,
+    pairTimerId: null,
+    pairExpiresMs: 0,
+    pairCode: "",
+    pairUrl: "",
+    pairBusy: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1098,6 +1103,7 @@
     clearSlowLoadHintTimer();
     state.signedOut = true;
     setAccountMenuOpen(false);
+    closePairDeviceDialog();
     closeDrawer({ skipFocusRestore: true });
     $("workspaceView").hidden = true;
     $("authView").hidden = false;
@@ -2962,8 +2968,127 @@
     }
   }
 
+  function stopPairCountdown() {
+    if (state.pairTimerId !== null) {
+      window.clearInterval(state.pairTimerId);
+      state.pairTimerId = null;
+    }
+  }
+
+  function formatPairMmSs(totalSec) {
+    const s = Math.max(0, Math.floor(totalSec));
+    const mm = String(Math.floor(s / 60)).padStart(2, "0");
+    const ss = String(s % 60).padStart(2, "0");
+    return `${mm}:${ss}`;
+  }
+
+  function tickPairCountdown() {
+    const elCount = $("pairCountdown");
+    if (!elCount || !state.pairExpiresMs) {
+      stopPairCountdown();
+      return;
+    }
+    const left = Math.max(0, Math.ceil((state.pairExpiresMs - Date.now()) / 1000));
+    if (left <= 0) {
+      stopPairCountdown();
+      elCount.textContent = "만료됨 · 새 코드를 발급해 주세요";
+      elCount.classList.add("expired");
+      return;
+    }
+    elCount.classList.remove("expired");
+    elCount.textContent = `남은 시간 ${formatPairMmSs(left)} · 1회용`;
+  }
+
+  function closePairDeviceDialog() {
+    stopPairCountdown();
+    const dlg = $("pairDeviceDialog");
+    const bd = $("pairDeviceBackdrop");
+    if (dlg) dlg.hidden = true;
+    if (bd) bd.hidden = true;
+    showError("pairDeviceError", "");
+    const status = $("pairCopyStatus");
+    if (status) status.textContent = "";
+  }
+
+  async function requestPairCode() {
+    if (state.pairBusy) return;
+    state.pairBusy = true;
+    const reissueBtn = $("reissuePairBtn");
+    const resultBox = $("pairResultBox");
+    const copyStatus = $("pairCopyStatus");
+    showError("pairDeviceError", "");
+    if (copyStatus) copyStatus.textContent = "";
+    if (reissueBtn) {
+      reissueBtn.disabled = true;
+      reissueBtn.textContent = "발급 중...";
+    }
+    try {
+      const res = await apiFetch("/api/access/pair", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      if (!res.ok || !res.data || typeof res.data.code !== "string" || !res.data.code.trim()) {
+        if (resultBox) resultBox.hidden = true;
+        showError("pairDeviceError", errorTextFrom(res.data, "1회용 코드를 발급하지 못했습니다."));
+        return;
+      }
+      const code = res.data.code.trim();
+      const ttl = Number(res.data.ttl_sec) > 0 ? Number(res.data.ttl_sec) : 300;
+      const parsedExp = res.data.expires_at ? Date.parse(res.data.expires_at) : NaN;
+      const expiresMs = Number.isFinite(parsedExp) ? parsedExp : Date.now() + ttl * 1000;
+      const rawFrag = typeof res.data.pair_fragment === "string" ? res.data.pair_fragment.trim() : "";
+      const frag = /^#pair=[A-Za-z0-9-]{4,16}$/i.test(rawFrag) ? rawFrag : `#pair=${code}`;
+      const origin = window.location.origin === "null" ? "" : window.location.origin;
+      const url = `${origin}${window.location.pathname}${frag}`;
+
+      state.pairCode = code;
+      state.pairUrl = url;
+      state.pairExpiresMs = expiresMs;
+
+      $("pairCodeOutput").textContent = code;
+      $("pairLinkOutput").textContent = url;
+      if (resultBox) resultBox.hidden = false;
+
+      stopPairCountdown();
+      tickPairCountdown();
+      state.pairTimerId = window.setInterval(tickPairCountdown, 1000);
+    } catch (err) {
+      if (resultBox) resultBox.hidden = true;
+      showDisconnectError("pairDeviceError", err);
+    } finally {
+      state.pairBusy = false;
+      if (reissueBtn) {
+        reissueBtn.disabled = false;
+        reissueBtn.textContent = "새 코드 발급";
+      }
+    }
+  }
+
+  function openPairDeviceDialog() {
+    const dlg = $("pairDeviceDialog");
+    const bd = $("pairDeviceBackdrop");
+    if (!dlg || !bd) return;
+    bd.hidden = false;
+    dlg.hidden = false;
+    $("closePairDialogBtn")?.focus();
+    requestPairCode();
+  }
+
+  async function copyPairText(text, okMessage) {
+    const status = $("pairCopyStatus");
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      if (status) status.textContent = okMessage;
+    } catch {
+      if (status) status.textContent = "직접 선택해서 복사해 주세요.";
+    }
+  }
+
   async function handleLogout() {
     showError("topbarError", "");
+    const confirmed = window.confirm("로그아웃할까요?\n다시 들어오려면 대표의 새 링크가 필요해요");
+    if (!confirmed) return;
     const btn = $("logoutBtn");
     btn.disabled = true;
     try {
@@ -3047,6 +3172,18 @@
         refreshTasks({ includeDetail: true });
       });
     }
+    const menuOpenOtherDeviceBtn = $("menuOpenOtherDeviceBtn");
+    if (menuOpenOtherDeviceBtn) {
+      menuOpenOtherDeviceBtn.addEventListener("click", () => {
+        setAccountMenuOpen(false);
+        openPairDeviceDialog();
+      });
+    }
+    $("closePairDialogBtn")?.addEventListener("click", closePairDeviceDialog);
+    $("pairDeviceBackdrop")?.addEventListener("click", closePairDeviceDialog);
+    $("reissuePairBtn")?.addEventListener("click", requestPairCode);
+    $("copyPairCodeBtn")?.addEventListener("click", () => copyPairText(state.pairCode, "코드가 복사되었습니다."));
+    $("copyPairLinkBtn")?.addEventListener("click", () => copyPairText(state.pairUrl, "링크가 복사되었습니다."));
     $("logoutBtn").addEventListener("click", () => {
       setAccountMenuOpen(false);
       handleLogout();
@@ -3061,6 +3198,12 @@
 
     document.addEventListener("keydown", (ev) => {
       if (isImeComposing(ev)) return;
+      const pairDlg = $("pairDeviceDialog");
+      if (ev.key === "Escape" && pairDlg && !pairDlg.hidden) {
+        ev.preventDefault();
+        closePairDeviceDialog();
+        return;
+      }
       if (ev.key === "Escape" && state.accountMenuOpen) {
         ev.preventDefault();
         setAccountMenuOpen(false, { restoreFocus: true });
