@@ -228,6 +228,25 @@
     return !isApproved;
   }
 
+  function hmGetRejectedAreasMap(explicit) {
+    if (explicit && typeof explicit === 'object') return explicit;
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        const raw = localStorage.getItem('pt.areas.rejected');
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+      }
+    } catch {}
+    return {};
+  }
+
+  function hmIsAreaRejected(areaId, rejectedMap) {
+    const id = String(areaId || '').trim();
+    if (!id || !rejectedMap || typeof rejectedMap !== 'object') return false;
+    return Boolean(Object.prototype.hasOwnProperty.call(rejectedMap, id) && rejectedMap[id]);
+  }
+
   function hmTaskCountable(t) {
     return Boolean(t && !hmTaskCancelled(t.status) && !hmTaskUnapprovedProposal(t));
   }
@@ -632,6 +651,7 @@
     const scopedInbox = rawInbox
       ? rawInbox.filter(it => it && (!scopePid || !it.project_id || String(it.project_id) === scopePid))
       : null;
+    const rejectedAreasMap = hmGetRejectedAreasMap(opts.rejectedAreas);
 
     const countableTasks = scopedTasks ? scopedTasks.filter(t => hmTaskCountable(t)) : null;
     const remainingTasks = countableTasks ? countableTasks.filter(t => !hmTaskDone(t.status)) : null;
@@ -1625,6 +1645,7 @@
     const pushItem = entry => {
       if (!entry || !entry.key || seenKeys.has(entry.key)) return;
       seenKeys.add(entry.key);
+      if (entry.keepTab === undefined) entry.keepTab = true;
       queue.push(entry);
     };
 
@@ -1986,6 +2007,7 @@
           const isArea = kind === 'area_approval';
           const targetType = isArea ? 'area' : 'task';
           const targetId = isArea ? (aid || String(it.ref_id || '')) : (tid || String(it.ref_id || ''));
+          if (isArea && hmIsAreaRejected(targetId, rejectedAreasMap)) return;
           const areaObj = isArea ? rawAreas.find(a => a && a.area_id === targetId) : null;
           const areaScopeFolders = (() => {
             if (!isArea) return [];
@@ -1999,6 +2021,12 @@
           const areaPlainReason = areaScopeFolders.length
             ? `${areaScopeFolders.join(', ')} 폴더를 맡는 영역이에요. 승인하면 작업을 이어갈 수 있어요.`
             : '영역 경계를 승인해야 작업을 이어갈 수 있어요.';
+          const proposerName = !isArea
+            ? (String(meta.proposer_name || it.proposer_name || '').trim() || (() => {
+              const subMatch = String(it.subtitle || '').match(/제안\s*:\s*([^·|]+)/);
+              return (subMatch && subMatch[1]) ? subMatch[1].trim() : '';
+            })() || null)
+            : null;
           pushItem({
             key: `${targetType}:${targetId || it.id}`,
             category: 'approval',
@@ -2008,17 +2036,20 @@
             createdAt,
             waitAgeLabel,
             areas,
-            kindLabel: '승인 대기',
+            kindLabel: isArea ? '새 영역' : '제안',
             tone: 'info',
             title: hmCleanTitle(isArea ? (it.area_name || it.title) : (meta.task_title || it.title), targetId || '승인 요청'),
             reason: isArea
               ? (hmIsRawMetaSubtitle(it.subtitle) ? areaPlainReason : humanRowReason(it.subtitle, createdAt, areaPlainReason))
-              : humanRowReason(it.subtitle, createdAt, '제안된 할일을 승인하면 진행 목록에 올라가요.'),
+              : humanRowReason(it.subtitle, createdAt, '제안된 할일을 받으면 진행 목록에 올라가요.'),
+            proposerName,
             targetType,
             targetId,
             projectId: projId || null,
+            keepTab: true,
             actions: [
-              { action: 'approve', label: '승인하기', primary: true, targetType, targetId, inboxKind: kind },
+              { action: 'approve', label: isArea ? '승인하기' : '받기', primary: true, targetType, targetId, inboxKind: kind },
+              { action: 'reject_proposal', label: '안 할래요', primary: false, targetType, targetId, inboxKind: kind },
             ],
           });
         } else if (kind === 'no_progress') {
@@ -2198,15 +2229,17 @@
             createdAt,
             waitAgeLabel: hmFormatWaitAge(createdAt, nowMs),
             areas: t.area_name || t.area_id ? [resolveTaskAreaName(t)] : [],
-            kindLabel: '승인 대기',
+            kindLabel: '제안',
             tone: 'info',
             title: hmCleanTitle(t.title, '승인 대기 할일'),
-            reason: hmFormatWaitAge(createdAt, nowMs) || '제안된 할일을 승인하면 진행 목록에 올라가요.',
+            reason: hmFormatWaitAge(createdAt, nowMs) || '제안된 할일을 받으면 진행 목록에 올라가요.',
             targetType: 'task',
             targetId: tid,
             projectId: projId,
+            keepTab: true,
             actions: [
-              { action: 'approve', label: '승인하기', primary: true, targetType: 'task', targetId: tid, inboxKind: 'task_proposal' },
+              { action: 'approve', label: '받기', primary: true, targetType: 'task', targetId: tid, inboxKind: 'task_proposal' },
+              { action: 'reject_proposal', label: '안 할래요', primary: false, targetType: 'task', targetId: tid, inboxKind: 'task_proposal' },
             ],
           });
         } else if (st === 'verifying') {
@@ -2402,4 +2435,6 @@
     globalThis.deriveParticipantStatus = deriveParticipantStatus;
     globalThis.hmDueCalendarMeta = hmDueCalendarMeta;
     globalThis.hmAssigneeLabel = hmAssigneeLabel;
+    globalThis.hmGetRejectedAreasMap = hmGetRejectedAreasMap;
+    globalThis.hmIsAreaRejected = hmIsAreaRejected;
   }
