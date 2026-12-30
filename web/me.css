@@ -1858,3 +1858,125 @@ a {
   display: flex;
   justify-content: flex-end;
 }
+
+.push-card {
+  margin-top: 16px;
+}
+
+.push-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.push-head-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.push-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.push-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--waiting-bg);
+  color: var(--waiting);
+  border: 1px solid var(--waiting-bd);
+}
+
+.push-status-pill.is-on {
+  background: var(--checking-bg);
+  color: var(--checking);
+  border-color: var(--checking-bd);
+}
+
+.push-status-pill.is-muted {
+  background: var(--soft);
+  color: var(--muted);
+  border-color: var(--border);
+}
+
+.push-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  margin-top: 2px;
+}
+
+.push-toggle-input {
+  position: absolute;
+  opacity: 0;
+  width: 44px;
+  height: 26px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.push-toggle-track {
+  position: relative;
+  display: inline-block;
+  width: 44px;
+  height: 26px;
+  border-radius: var(--r-pill);
+  background: var(--control-border);
+  transition: background-color 0.16s ease;
+}
+
+.push-toggle-track::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.16s ease;
+}
+
+.push-toggle-input:checked + .push-toggle-track {
+  background: var(--accent);
+}
+
+.push-toggle-input:checked + .push-toggle-track::after {
+  transform: translateX(18px);
+}
+
+.push-toggle-input:focus-visible + .push-toggle-track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.push-toggle-input:disabled {
+  cursor: not-allowed;
+}
+
+.push-toggle-input:disabled + .push-toggle-track {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.push-hint {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.push-notice,
+.push-error {
+  margin-top: 10px;
+}
+
