@@ -400,44 +400,70 @@
         desc: '1인 개발 환경에서 AI 에이전트로 자동화·스크립트 작업을 빠르게 반복하는 프로젝트'
       }
     };
-    openModal(isEdit ? `프로젝트 기본정보 수정 (${proj.project_id})` : '새 프로젝트 등록', `
-      ${!isEdit ? `
-        <div class="proj-presets" role="region" aria-label="빠른 시작 프리셋">
-          <div class="proj-presets-lbl">✦ 빠른 시작 프리셋 (선택 시 기본 브랜치·머지 전략·설명 자동 입력)</div>
-          <div class="proj-presets-row" role="group" aria-label="프로젝트 스타터 프리셋">
-            ${Object.entries(PROJ_PRESETS).map(([k, p]) => `
-              <button type="button" class="proj-preset-btn" data-proj-preset="${k}" aria-pressed="false">
-                <span>${esc(p.label)}</span>
-                <small>${esc(p.sub)}</small>
-              </button>
-            `).join('')}
-          </div>
-          <span class="sr-only" id="projPresetLive" aria-live="polite"></span>
-        </div>
-      ` : ''}
+    const repoOwners = Array.from(new Set(
+      (state.projects || [])
+        .map(p => String(p.repo || '').split('/')[0].trim())
+        .filter(o => o && /^[A-Za-z0-9._-]+$/.test(o) && o !== 'local')
+    ));
+    function deriveLocalRepoSlug(name, explicitPid) {
+      const rawBase = String(explicitPid || name || '').trim().toLowerCase();
+      let slug = rawBase.replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').replace(/\.{2,}/g, '.');
+      if (!slug || slug === '.' || slug === '..') {
+        slug = `project-${Date.now().toString(36)}`;
+      }
+      return `local/${slug}`;
+    }
+    openModal(isEdit ? `프로젝트 기본정보 수정 (${proj.project_id})` : '새 프로젝트 만들기', `
       <div class="field-grid">
-        <div class="f-group"><label for="mpName">프로젝트명</label><input id="mpName" required value="${esc(proj?.name || '')}" placeholder="예: peers-team"></div>
-        <div class="f-group"><label for="mpId">Project ID</label><input id="mpId" ${isEdit ? 'disabled' : ''} value="${esc(proj?.project_id || '')}" placeholder="자동 생성 가능"></div>
-        <div class="f-group full"><label for="mpRepo">GitHub Repo (owner/repo)</label><input id="mpRepo" required value="${esc(proj?.repo || '')}" placeholder="insightflo/my-repo"></div>
-        <div class="f-group"><label for="mpBranch">기본 브랜치</label><input id="mpBranch" value="${esc(proj?.default_branch || 'main')}"></div>
-        <div class="f-group"><label for="mpStatus">상태</label>
-          <select id="mpStatus">${['active', 'paused', 'archived'].map(s => `<option value="${s}" ${proj?.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+        <div class="f-group full"><label for="mpName">이름</label><input id="mpName" required aria-required="true" value="${esc(proj?.name || '')}" placeholder="예: 새 서비스"></div>
+        <div class="f-group full"><label for="mpRepo">저장소 선택/입력</label>
+          <input id="mpRepo" ${isEdit ? 'required aria-required="true"' : ''} list="mpRepoSuggestions" value="${esc(proj?.repo || '')}" placeholder="owner/repo (비워 두면 자동 생성)" aria-describedby="mpRepoHint" autocomplete="off">
+          <datalist id="mpRepoSuggestions">${repoOwners.map(o => `<option value="${esc(o)}/"></option>`).join('')}</datalist>
+          <span id="mpRepoHint" class="muted" style="font-size:11px">${isEdit ? 'GitHub 저장소 주소(owner/repo) 형식입니다.' : '비워 두고 이름만 입력해 Enter를 눌러도 바로 만들어져요.'}</span>
         </div>
-        <div class="f-group"><label for="mpEnv">배포 환경</label><input id="mpEnv" value="${esc(proj?.deploy_env || '')}" placeholder="production"></div>
-        <div class="f-group"><label for="mpUrl">배포 URL</label><input id="mpUrl" value="${esc(proj?.deploy_url || '')}" placeholder="https://team.example.com"></div>
-        <div class="f-group full"><label for="mpLocalPath">로컬 저장소 경로 (TODO·.sdd·.todo-flow 자동 스캔, 선택)</label><input id="mpLocalPath" value="${esc(proj?.local_path || '')}" placeholder="/path/to/local/repo"></div>
-        <div class="f-group"><label for="mpDrift">커밋 늦음 경고 임계(N)</label><input id="mpDrift" type="number" value="${proj?.drift_warn_n ?? 20}"></div>
-        <div class="f-group"><label for="mpMerge">머지 전략</label>
-          <select id="mpMerge">${['squash', 'merge', 'rebase'].map(s => `<option value="${s}" ${proj?.merge_strategy === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
-        </div>
-        <div class="f-group full"><label for="mpDesc">설명</label><textarea id="mpDesc" rows="2">${esc(proj?.description || '')}</textarea></div>
-        <div class="f-group"><label><input type="checkbox" id="mpCi" ${proj?.ci_ready ? 'checked' : ''}> CI 준비 완료</label></div>
-        <div class="f-group"><label><input type="checkbox" id="mpRule" ${proj?.ruleset_ready ? 'checked' : ''}> Ruleset 준비 완료</label></div>
       </div>
+      <details class="onb-adv"${isEdit ? ' open' : ''} style="margin-top:10px">
+        <summary>관리 설정 (선택)</summary>
+        ${!isEdit ? `
+          <div class="proj-presets" role="region" aria-label="빠른 시작 프리셋" style="margin-top:8px">
+            <div class="proj-presets-lbl">✦ 빠른 시작 프리셋 (선택 시 기본 브랜치·머지 전략·설명 자동 입력)</div>
+            <div class="proj-presets-row" role="group" aria-label="프로젝트 스타터 프리셋">
+              ${Object.entries(PROJ_PRESETS).map(([k, p]) => `
+                <button type="button" class="proj-preset-btn" data-proj-preset="${k}" aria-pressed="false">
+                  <span>${esc(p.label)}</span>
+                  <small>${esc(p.sub)}</small>
+                </button>
+              `).join('')}
+            </div>
+            <span class="sr-only" id="projPresetLive" aria-live="polite"></span>
+          </div>
+        ` : ''}
+        <div class="field-grid" style="margin-top:8px">
+          <div class="f-group"><label for="mpId">Project ID</label><input id="mpId" ${isEdit ? 'disabled' : ''} value="${esc(proj?.project_id || '')}" placeholder="자동 생성 가능"></div>
+          <div class="f-group"><label for="mpBranch">기본 브랜치</label><input id="mpBranch" value="${esc(proj?.default_branch || 'main')}"></div>
+          <div class="f-group"><label for="mpStatus">상태</label>
+            <select id="mpStatus">${['active', 'paused', 'archived'].map(s => `<option value="${s}" ${proj?.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+          </div>
+          <div class="f-group"><label for="mpEnv">배포 환경</label><input id="mpEnv" value="${esc(proj?.deploy_env || '')}" placeholder="production"></div>
+          <div class="f-group"><label for="mpUrl">배포 URL</label><input id="mpUrl" value="${esc(proj?.deploy_url || '')}" placeholder="https://team.example.com"></div>
+          <div class="f-group full"><label for="mpLocalPath">로컬 저장소 경로 (TODO·.sdd·.todo-flow 자동 스캔, 선택)</label><input id="mpLocalPath" value="${esc(proj?.local_path || '')}" placeholder="/path/to/local/repo"></div>
+          <div class="f-group"><label for="mpDrift">커밋 늦음 경고 임계(N)</label><input id="mpDrift" type="number" value="${proj?.drift_warn_n ?? 20}"></div>
+          <div class="f-group"><label for="mpMerge">머지 전략</label>
+            <select id="mpMerge">${['squash', 'merge', 'rebase'].map(s => `<option value="${s}" ${proj?.merge_strategy === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+          </div>
+          <div class="f-group full"><label for="mpDesc">설명</label><textarea id="mpDesc" rows="2">${esc(proj?.description || '')}</textarea></div>
+          <div class="f-group"><label for="mpCi"><input type="checkbox" id="mpCi" ${proj?.ci_ready ? 'checked' : ''}> CI 준비 완료</label></div>
+          <div class="f-group"><label for="mpRule"><input type="checkbox" id="mpRule" ${proj?.ruleset_ready ? 'checked' : ''}> Ruleset 준비 완료</label></div>
+        </div>
+      </details>
     `, async () => {
+      const nameVal = document.getElementById('mpName').value.trim();
+      const rawRepo = document.getElementById('mpRepo').value.trim();
+      const pidVal = document.getElementById('mpId').value.trim();
+      const repoVal = (!isEdit && !rawRepo) ? deriveLocalRepoSlug(nameVal, pidVal) : rawRepo;
       const payload = {
-        name: document.getElementById('mpName').value.trim(),
-        repo: document.getElementById('mpRepo').value.trim(),
+        name: nameVal,
+        repo: repoVal,
         default_branch: document.getElementById('mpBranch').value.trim() || 'main',
         status: document.getElementById('mpStatus').value,
         deploy_env: document.getElementById('mpEnv').value.trim(),
@@ -451,8 +477,7 @@
       };
       const idemHeaders = idempotencyHeaders(currentModalIdempotencyKey());
       if (!isEdit) {
-        const pid = document.getElementById('mpId').value.trim();
-        if (pid) payload.project_id = pid;
+        if (pidVal) payload.project_id = pidVal;
         await api('/api/projects', { method: 'POST', headers: idemHeaders, body: JSON.stringify(payload) });
         toast('프로젝트가 등록되었습니다.', 'ok');
       } else {
@@ -530,10 +555,10 @@
     const arList = state.areas || [];
     const msList = state.overview?.milestones || [];
     const TASK_PRESETS = [
-      { label: '기능 구현', title: '핵심 기능 구현 및 단위 테스트 작성', prio: 'P1' },
-      { label: '보안·검증', title: '보안·권한 경계 점검 및 회귀 검증 (P0)', prio: 'P0' },
-      { label: '버그 수정', title: '재현 케이스 추가 및 원인 수정', prio: 'P1' },
-      { label: '문서·정리', title: '운영 가이드·릴리즈 노트 갱신', prio: 'P2' }
+      { label: '기능 구현', title: '핵심 기능 구현 및 단위 테스트 작성' },
+      { label: '보안·검증', title: '보안·권한 경계 점검 및 회귀 검증' },
+      { label: '버그 수정', title: '재현 케이스 추가 및 원인 수정' },
+      { label: '문서·정리', title: '운영 가이드·릴리즈 노트 갱신' }
     ];
     openModal(parentTaskId ? '하위 할일 추가' : '새 할일 추가', `
       <div class="mob-starter-presets" role="group" aria-label="빠른 할일 예시">
@@ -549,7 +574,7 @@
           <select id="mtMs"><option value="">없음</option>${msList.map(m => `<option value="${esc(m.milestone_id)}">${esc(m.title || '목표')}</option>`).join('')}</select>
         </div>
         <div class="f-group"><label for="mtPrio">중요도</label>
-          <select id="mtPrio"><option value="P0">P0</option><option value="P1" selected>P1</option><option value="P2">P2</option></select>
+          <select id="mtPrio"><option value="P0">P0 · 가장 급함</option><option value="P1" selected>P1 · 보통</option><option value="P2">P2 · 천천히</option></select>
         </div>
         <div class="f-group"><label for="mtAssignee">담당</label>
           <select id="mtAssignee">${buildAssigneeSelectOptionsHtml(pid, '', { unassignedLabel: '맡은 쪽 없음' })}</select>
@@ -603,26 +628,25 @@
       const p = TASK_PRESETS[Number(btn.dataset.taskPreset)];
       if (!p) return;
       const tEl = document.getElementById('mtTitle');
-      const pEl = document.getElementById('mtPrio');
       if (tEl) tEl.value = p.title;
-      if (pEl) pEl.value = p.prio;
       triggerMobHaptic();
     }));
   }
 
   function openAddAreaModal() {
     const pid = activeProjectIdFallback();
-    openModal('새 영역 경계 제안', `
+    openModal('새 영역 경계 추가', `
       <div class="field-grid">
-        <div class="f-group"><label>영역명</label><input id="maName" required placeholder="예: billing"></div>
-        <div class="f-group"><label>담당 컴퓨터</label><input id="maHost" placeholder="예: mac"></div>
-        <div class="f-group full"><label>경계 Glob (쉼표 구분)</label><input id="maGlobs" required placeholder="src/billing/**"></div>
+        <div class="f-group"><label for="maName">영역명</label><input id="maName" required aria-required="true" placeholder="예: billing"></div>
+        <div class="f-group"><label for="maHost">담당 컴퓨터</label><input id="maHost" placeholder="예: mac"></div>
+        <div class="f-group full"><label for="maGlobs">경계 Glob (쉼표 구분)</label><input id="maGlobs" required aria-required="true" placeholder="src/billing/**"></div>
       </div>
     `, async () => {
       const globs = document.getElementById('maGlobs').value.split(',').map(s => s.trim()).filter(Boolean);
-      await api('/api/areas', {
+      const idemKey = currentModalIdempotencyKey();
+      const created = await api('/api/areas', {
         method: 'POST',
-        headers: idempotencyHeaders(currentModalIdempotencyKey()),
+        headers: idempotencyHeaders(idemKey),
         body: JSON.stringify({
           project_id: pid,
           name: document.getElementById('maName').value.trim(),
@@ -630,7 +654,27 @@
           scope_globs: globs
         })
       });
-      toast('영역이 제안되었습니다.', 'ok');
+      const createdId = created?.area_id || created?.area?.area_id || '';
+      let approvedNow = Boolean(created?.approved_by || created?.area?.approved_by || created?.status === 'approved');
+      if (!approvedNow && createdId) {
+        try {
+          await api(`/api/areas/${encodeURIComponent(createdId)}/approve`, {
+            method: 'POST',
+            headers: idempotencyHeaders(`${idemKey}-approve`),
+            body: JSON.stringify({ approved_by: 'human' })
+          });
+          approvedNow = true;
+        } catch (err) {
+          const status = Number(err?.status || 0);
+          const msg = String(err?.message || '');
+          if (status === 409 || /already approved|이미 승인/i.test(msg)) {
+            approvedNow = true;
+          } else if (status !== 403 && !/\b403\b|forbidden|권한/i.test(msg)) {
+            console.warn('area auto-approve skipped:', err);
+          }
+        }
+      }
+      toast(approvedNow ? '영역을 만들고 승인했어요' : '영역이 제안되었습니다 (승인 대기)', 'ok');
       closeModal();
       await refreshAll();
     });
@@ -705,9 +749,25 @@
     let tokenIssuedUncopied = false;
     let stepState = { named: false, issued: false, copied: false, connected: false };
     let watchPollTimer = null;
+    let watchWaitHintTimer = null;
     let watchBaseline = new Map();
     let watchedHostId = '';
-    const defaultTeamdUrl = API_BASE || location.origin;
+    function isLoopbackUrl(raw) {
+      const s = String(raw || '').trim();
+      if (!s) return false;
+      try {
+        const u = new URL(s);
+        const h = String(u.hostname || '').toLowerCase();
+        return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]' || h === '0.0.0.0' || /^127\./.test(h);
+      } catch {
+        return /^https?:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\]|::1|0\.0\.0\.0)(:|\/|$)/i.test(s);
+      }
+    }
+    const configuredPublicUrl = String(state.peoplePublicUrl || '').trim();
+    const defaultTeamdUrl = (configuredPublicUrl && !isLoopbackUrl(configuredPublicUrl))
+      ? configuredPublicUrl.replace(/\/+$/, '')
+      : (API_BASE || location.origin);
+    const initialLoopback = isLoopbackUrl(defaultTeamdUrl);
     const DEFAULT_MCP_TOOLS = [
       'team_overview', 'list_tasks', 'next_task', 'claim_task',
       'create_task', 'update_task', 'log_task_entry', 'get_task_timeline',
@@ -860,9 +920,13 @@
           </div>
           <div class="f-group">
             <label for="onbMcpTeamdUrl">teamd 접속 URL</label>
-            <input id="onbMcpTeamdUrl" type="url" value="${esc(defaultTeamdUrl)}" placeholder="https://team.example.com" autocomplete="off" aria-describedby="onbMcpUrlHint">
+            <input id="onbMcpTeamdUrl" type="url" value="${esc(defaultTeamdUrl)}" placeholder="https://team.example.com" autocomplete="off" aria-describedby="onbMcpUrlHint${initialLoopback ? ' onbMcpLoopbackWarn' : ''}">
             <span id="onbMcpUrlHint" class="muted" style="font-size:10px">http:// 또는 https:// 로 시작하는 접속 주소를 입력하세요.</span>
           </div>
+        </div>
+
+        <div class="onb-guard-bar" id="onbMcpLoopbackWarn" role="alert"${initialLoopback ? '' : ' hidden'}>
+          <div><b>${f4Icon('warn', 13)} 다른 컴퓨터에서는 이 주소로 연결할 수 없어요:</b> 지금 주소는 내 컴퓨터 전용(<code>127.0.0.1</code> / <code>localhost</code>)입니다. 다른 컴퓨터에서 붙이려면 위 접속 URL에 외부 주소(Tailscale IP·HTTPS 도메인)를 입력하거나 <button type="button" class="ob-link-btn" data-onb-go-public-url>팀원·장치 화면에서 외부 주소를 먼저 설정</button>해 주세요.</div>
         </div>
 
         <button type="button" class="btn primary" id="btnIssueMcpToken">무설치 MCP 키 발급 &amp; 1줄 설정 생성</button>
@@ -933,11 +997,15 @@
           </div>
           <div class="f-group">
             <label for="onbTeamdUrl">teamd 접속 URL</label>
-            <input id="onbTeamdUrl" type="url" value="${esc(defaultTeamdUrl)}" placeholder="https://team.example.com" autocomplete="off">
+            <input id="onbTeamdUrl" type="url" value="${esc(defaultTeamdUrl)}" placeholder="https://team.example.com" autocomplete="off"${initialLoopback ? ' aria-describedby="onbInstLoopbackWarn"' : ''}>
           </div>
           <div class="f-group full">
             <span class="muted" style="font-size:10.5px">원격 서버는 Tailscale, HTTPS 도메인, 또는 SSH 터널(<code>http://127.0.0.1:18787</code>)을 입력할 수 있습니다.</span>
           </div>
+        </div>
+
+        <div class="onb-guard-bar" id="onbInstLoopbackWarn" role="alert"${initialLoopback ? '' : ' hidden'}>
+          <div><b>${f4Icon('warn', 13)} 다른 컴퓨터에서는 이 주소로 연결할 수 없어요:</b> 지금 주소는 내 컴퓨터 전용(<code>127.0.0.1</code> / <code>localhost</code>)입니다. 다른 컴퓨터에서 붙이려면 위 접속 URL에 외부 주소(Tailscale IP·HTTPS 도메인)를 입력하거나 <button type="button" class="ob-link-btn" data-onb-go-public-url>팀원·장치 화면에서 외부 주소를 먼저 설정</button>해 주세요.</div>
         </div>
 
         <div class="onb-relay-box">
@@ -1078,6 +1146,7 @@
         if (banner) { banner.hidden = false; banner.classList.add('connected'); }
         if (txt) txt.textContent = `${matched.display_name || matched.host_id} 첫 하트비트 감지 완료!`;
         if (stBadge) { stBadge.className = 'badge ok'; stBadge.textContent = '연결 완료'; }
+        if (watchWaitHintTimer) { clearTimeout(watchWaitHintTimer); watchWaitHintTimer = null; }
         if (watchPollTimer) { clearInterval(watchPollTimer); watchPollTimer = null; }
         toast(`${matched.display_name || matched.host_id} 첫 하트비트가 감지되었습니다!`, 'ok');
       }
@@ -1093,6 +1162,17 @@
       if (txt) txt.textContent = `${watchedHostId ? `${watchedHostId} ` : ''}첫 하트비트 감지 대기 중... (복사 후 에이전트를 실행하세요)`;
       if (stBadge) { stBadge.className = 'badge cyan'; stBadge.textContent = '실시간 감시'; }
       state._onDevicesUpdated = checkHeartbeatMatch;
+      if (watchWaitHintTimer) { clearTimeout(watchWaitHintTimer); watchWaitHintTimer = null; }
+      watchWaitHintTimer = setTimeout(() => {
+        watchWaitHintTimer = null;
+        if (stepState.connected) return;
+        const b = document.getElementById('onbHbBanner');
+        const t = document.getElementById('onbHbBannerTxt');
+        const sb = document.getElementById('onbHbBannerState');
+        if (b && b.isConnected) { b.hidden = false; b.classList.remove('connected'); }
+        if (t && t.isConnected) t.textContent = '아직 소식이 없어요. 주소·네트워크를 확인해 주세요.';
+        if (sb && sb.isConnected) { sb.className = 'badge warn'; sb.textContent = '응답 지연'; }
+      }, 60000);
       if (watchPollTimer) clearInterval(watchPollTimer);
       watchPollTimer = setInterval(async () => {
         if (stepState.connected) { clearInterval(watchPollTimer); watchPollTimer = null; return; }
@@ -1107,6 +1187,7 @@
     }
 
     state._modalCleanup = () => {
+      if (watchWaitHintTimer) { clearTimeout(watchWaitHintTimer); watchWaitHintTimer = null; }
       if (watchPollTimer) { clearInterval(watchPollTimer); watchPollTimer = null; }
       if (state._onDevicesUpdated === checkHeartbeatMatch) state._onDevicesUpdated = null;
     };
@@ -1181,7 +1262,7 @@
       try {
         const hs = await fetchHealthSnap(true);
         const isMixed = location.protocol === 'https:' && /^http:\/\//i.test(rawUrl);
-        const isLoopback = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(rawUrl);
+        const isLoopback = isLoopbackUrl(rawUrl);
         let badgeCls = hs.ok ? 'ok' : 'danger';
         let badgeTxt = hs.ok ? `정상 ${hs.latencyMs}ms` : '연결 실패';
         let hint = hs.ok
@@ -1325,6 +1406,25 @@
       }, { busyLabel: '발급하는 중…' });
     });
 
+    function syncLoopbackWarning(inpId, warnId, baseDescribedBy) {
+      const inp = document.getElementById(inpId);
+      const warn = document.getElementById(warnId);
+      if (!inp || !warn) return;
+      const loop = isLoopbackUrl(inp.value.trim());
+      warn.hidden = !loop;
+      const ids = [];
+      if (baseDescribedBy) ids.push(baseDescribedBy);
+      if (loop) ids.push(warnId);
+      if (ids.length) inp.setAttribute('aria-describedby', ids.join(' '));
+      else inp.removeAttribute('aria-describedby');
+    }
+
+    document.querySelectorAll('[data-onb-go-public-url]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (closeModal(false) !== false) switchTab('devices');
+      });
+    });
+
     document.getElementById('onbMcpTeamdUrl')?.addEventListener('input', e => {
       const inp = e.currentTarget;
       const v = inp.value.trim();
@@ -1335,6 +1435,11 @@
         hint.textContent = bad ? 'URL은 http:// 또는 https:// 로 시작해야 합니다.' : 'http:// 또는 https:// 로 시작하는 접속 주소를 입력하세요.';
         hint.style.color = bad ? 'var(--red)' : '';
       }
+      syncLoopbackWarning('onbMcpTeamdUrl', 'onbMcpLoopbackWarn', 'onbMcpUrlHint');
+    });
+
+    document.getElementById('onbTeamdUrl')?.addEventListener('input', () => {
+      syncLoopbackWarning('onbTeamdUrl', 'onbInstLoopbackWarn', '');
     });
 
     document.getElementById('btnCopyMcpSnippet').addEventListener('click', async e => {

@@ -52,21 +52,17 @@
           <p class="inline-error section-error" id="tasksError" role="alert" hidden></p>
 
           <div class="stats-grid" id="statsGrid" aria-label="상태별 할일 개수">
-            <button type="button" class="stat-card stat-running" data-scroll-target="section-running">
-              <span class="stat-label">하는 중</span>
-              <span class="stat-value" id="statRunning">0</span>
+            <button type="button" class="stat-card stat-todo" data-scroll-target="section-todo">
+              <span class="stat-label">할 차례</span>
+              <span class="stat-value" id="statTodo">0</span>
             </button>
-            <button type="button" class="stat-card stat-waiting" data-scroll-target="section-waiting">
-              <span class="stat-label">기다리는 중</span>
-              <span class="stat-value" id="statWaiting">0</span>
+            <button type="button" class="stat-card stat-waiting-others" data-scroll-target="section-waiting-others">
+              <span class="stat-label">다른 사람을 기다리는 중</span>
+              <span class="stat-value" id="statWaitingOthers">0</span>
             </button>
-            <button type="button" class="stat-card stat-blocked" data-scroll-target="section-blocked">
-              <span class="stat-label">막힘</span>
-              <span class="stat-value" id="statBlocked">0</span>
-            </button>
-            <button type="button" class="stat-card stat-checking" data-scroll-target="section-checking">
-              <span class="stat-label">확인 기다림</span>
-              <span class="stat-value" id="statChecking">0</span>
+            <button type="button" class="stat-card stat-closed" data-scroll-target="closedTasksSection">
+              <span class="stat-label">끝남</span>
+              <span class="stat-value" id="statClosed">0</span>
             </button>
           </div>
 
@@ -85,46 +81,28 @@
           <p class="section-empty" id="emptyActiveNotice" hidden>지금 진행할 할일이 없습니다. 끝난 할일은 아래에서 확인하세요.</p>
 
           <div class="task-sections" id="taskSections" hidden>
-            <section class="task-section" id="section-running" aria-labelledby="heading-running">
+            <section class="task-section" id="section-todo" aria-labelledby="heading-todo">
               <div class="section-head">
-                <h2 id="heading-running" class="section-title">하는 중</h2>
-                <span class="count-badge badge-running" id="count-running">0</span>
+                <h2 id="heading-todo" class="section-title">할 차례</h2>
+                <span class="count-badge badge-running" id="count-todo">0</span>
               </div>
-              <div class="task-list" id="list-running"></div>
-              <p class="section-empty" id="empty-running" hidden>현재 진행 중인 할일이 없습니다.</p>
+              <div class="task-list" id="list-todo"></div>
+              <p class="section-empty" id="empty-todo" hidden>지금 바로 할 할일이 없습니다.</p>
             </section>
 
-            <section class="task-section" id="section-waiting" aria-labelledby="heading-waiting">
+            <section class="task-section" id="section-waiting-others" aria-labelledby="heading-waiting-others">
               <div class="section-head">
-                <h2 id="heading-waiting" class="section-title">기다리는 중</h2>
-                <span class="count-badge badge-waiting" id="count-waiting">0</span>
+                <h2 id="heading-waiting-others" class="section-title">다른 사람을 기다리는 중</h2>
+                <span class="count-badge badge-waiting" id="count-waiting-others">0</span>
               </div>
-              <div class="task-list" id="list-waiting"></div>
-              <p class="section-empty" id="empty-waiting" hidden>기다리는 할일이 없습니다.</p>
-            </section>
-
-            <section class="task-section" id="section-blocked" aria-labelledby="heading-blocked">
-              <div class="section-head">
-                <h2 id="heading-blocked" class="section-title">막힘</h2>
-                <span class="count-badge badge-blocked" id="count-blocked">0</span>
-              </div>
-              <div class="task-list" id="list-blocked"></div>
-              <p class="section-empty" id="empty-blocked" hidden>막힌 할일이 없습니다.</p>
-            </section>
-
-            <section class="task-section" id="section-checking" aria-labelledby="heading-checking">
-              <div class="section-head">
-                <h2 id="heading-checking" class="section-title">확인 기다림</h2>
-                <span class="count-badge badge-checking" id="count-checking">0</span>
-              </div>
-              <div class="task-list" id="list-checking"></div>
-              <p class="section-empty" id="empty-checking" hidden>대표 확인을 기다리는 할일이 없습니다.</p>
+              <div class="task-list" id="list-waiting-others"></div>
+              <p class="section-empty" id="empty-waiting-others" hidden>다른 사람을 기다리는 할일이 없습니다.</p>
             </section>
           </div>
 
           <details class="closed-section" id="closedTasksSection" hidden>
             <summary class="closed-summary">
-              <span>끝난 할일 <span id="closedTasksCount" class="count-badge">0</span>개</span>
+              <span>끝남 <span id="closedTasksCount" class="count-badge">0</span>개</span>
             </summary>
             <div class="task-list closed-task-list" id="list-closed"></div>
             <div class="closed-more-wrap" id="closedMoreWrap" hidden>
@@ -201,49 +179,50 @@
     </div>
 
     <div class="drawer-body" id="drawerBody">
-      <h2 class="drawer-title" id="drawerTitle"></h2>
-
       <div class="return-feedback-banner" id="drawerReturnFeedback" role="alert" hidden>
         <p class="return-feedback-title" id="drawerReturnFeedbackTitle">대표님이 고칠 점을 남겼어요</p>
         <p class="return-feedback-note" id="drawerReturnFeedbackNote"></p>
         <p class="return-feedback-meta" id="drawerReturnFeedbackMeta" hidden></p>
       </div>
 
-      <dl class="meta-grid" id="drawerMeta">
-        <div class="meta-item">
-          <dt>프로젝트</dt>
-          <dd id="drawerProject">-</dd>
-        </div>
-        <div class="meta-item">
-          <dt>영역</dt>
-          <dd id="drawerArea">-</dd>
-        </div>
-        <div class="meta-item">
-          <dt>마감일</dt>
-          <dd id="drawerDue" class="tabular">-</dd>
-        </div>
-        <div class="meta-item">
-          <dt>우선순위</dt>
-          <dd id="drawerPriority" class="tabular">-</dd>
-        </div>
-      </dl>
+      <div class="drawer-heading-group">
+        <h2 class="drawer-title" id="drawerTitle"></h2>
+        <p class="drawer-due-row" id="drawerDueRow">
+          <span class="drawer-due-label">마감일</span>
+          <span id="drawerDue" class="drawer-due-value tabular">-</span>
+        </p>
+      </div>
+
+      <section class="drawer-section">
+        <h3 class="sub-title">설명</h3>
+        <p class="detail-text" id="drawerDescription"></p>
+      </section>
+
+      <section class="drawer-section">
+        <h3 class="sub-title">완료 기준</h3>
+        <ul class="checklist" id="drawerChecklist"></ul>
+        <p class="section-empty" id="drawerChecklistEmpty" hidden>등록된 완료 기준이 없습니다.</p>
+      </section>
+
+      <section class="drawer-section" id="drawerBlockedReasonSection" hidden>
+        <h3 class="sub-title">현재 막힌 이유</h3>
+        <p class="blocked-reason-box" id="drawerBlockedReasonText"></p>
+      </section>
 
       <p class="inline-notice notice-ok" id="drawerNotice" role="status" hidden></p>
       <p class="inline-error" id="drawerActionError" role="alert" hidden></p>
 
-      <section class="drawer-section" aria-label="할일 상태 변경">
-        <h3 class="sub-title">할일 진행</h3>
+      <section class="drawer-section drawer-actions-section" id="drawerActionsSection" aria-label="할일 진행">
         <p class="inline-notice notice-info" id="drawerAgentAssignedNotice" role="status" hidden></p>
-        <div class="action-grid" id="drawerActionGrid">
-          <button type="button" class="btn btn-primary" id="btnStart">시작하기</button>
-          <button type="button" class="btn btn-success" id="btnDone">다 했어요</button>
-          <button type="button" class="btn btn-danger-outline" id="btnBlockToggle" aria-expanded="false" aria-controls="blockForm">막혔어요</button>
-          <button type="button" class="btn btn-secondary" id="btnHandToAgent">내 에이전트에게 맡기기</button>
+        <p class="drawer-waiting-note" id="drawerWaitingReviewNote" role="status" hidden>대표가 보고 있어요</p>
+
+        <div class="drawer-primary-action" id="drawerPrimaryActionWrap" hidden>
+          <button type="button" class="btn btn-primary btn-primary-lg" id="drawerPrimaryActionBtn">시작하기</button>
         </div>
 
-        <div class="connect-agent-helper" id="noDeviceConnectWrap" hidden>
-          <span class="connect-agent-hint">아직 연결된 에이전트가 없어요.</span>
-          <button type="button" class="btn btn-secondary" id="btnConnectAgentFromDrawer">내 에이전트 연결</button>
+        <div class="drawer-secondary-actions" id="drawerSecondaryActions" hidden>
+          <button type="button" class="btn-text-subtle" id="btnBlockToggle" aria-expanded="false" aria-controls="blockForm" hidden>막혔어요</button>
+          <button type="button" class="btn btn-secondary" id="btnHandToAgent" hidden>내 에이전트에게 맡기기</button>
         </div>
 
         <form id="blockForm" class="block-form" hidden novalidate>
@@ -265,21 +244,20 @@
         </form>
       </section>
 
-      <section class="drawer-section" id="drawerBlockedReasonSection" hidden>
-        <h3 class="sub-title">현재 막힌 이유</h3>
-        <p class="blocked-reason-box" id="drawerBlockedReasonText"></p>
-      </section>
-
-      <section class="drawer-section">
-        <h3 class="sub-title">설명</h3>
-        <p class="detail-text" id="drawerDescription"></p>
-      </section>
-
-      <section class="drawer-section">
-        <h3 class="sub-title">완료 기준 체크리스트</h3>
-        <ul class="checklist" id="drawerChecklist"></ul>
-        <p class="section-empty" id="drawerChecklistEmpty" hidden>등록된 완료 기준이 없습니다.</p>
-      </section>
+      <dl class="meta-grid meta-grid-secondary" id="drawerMeta" aria-label="할일 정보">
+        <div class="meta-item">
+          <dt>프로젝트</dt>
+          <dd id="drawerProject">-</dd>
+        </div>
+        <div class="meta-item">
+          <dt>영역</dt>
+          <dd id="drawerArea">-</dd>
+        </div>
+        <div class="meta-item">
+          <dt>우선순위</dt>
+          <dd id="drawerPriority" class="tabular">-</dd>
+        </div>
+      </dl>
 
       <section class="drawer-section">
         <h3 class="sub-title">타임라인 및 댓글</h3>
@@ -300,7 +278,7 @@
           ></textarea>
           <p class="inline-error" id="commentError" role="alert" hidden></p>
           <div class="comment-actions">
-            <button type="submit" class="btn btn-primary" id="commentSubmitBtn">댓글 남기기</button>
+            <button type="submit" class="btn btn-secondary" id="commentSubmitBtn">댓글 남기기</button>
           </div>
         </form>
       </section>
