@@ -13750,6 +13750,26 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     return Math.max(0, n);
   }
 
+  function hmParseTsMs(v) {
+    if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      if (v <= 0) return null;
+      return v < 1e12 ? v * 1000 : v;
+    }
+    if (typeof v === 'string') {
+      const s = v.trim();
+      if (!s) return null;
+      if (/^\d+$/.test(s)) {
+        const n = Number(s);
+        if (!Number.isFinite(n) || n <= 0) return null;
+        return n < 1e12 ? n * 1000 : n;
+      }
+      const parsed = Date.parse(s);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    }
+    return null;
+  }
+
   function hmFiniteInt(v) {
     if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
     const n = Number(v);
@@ -14655,15 +14675,27 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         };
       } else if (remainingTasks.length > 0 && last7Done === 0 && liveWorking === 0) {
         // Rule 5 (only when flow.last7.done is explicitly 0 and liveWorking is explicitly 0)
-        // v0.2.8 item 10: 프로젝트를 만든 지 7일이 안 됐으면 "아직 시작한 할일이 없어요"
+        // v0.2.8 item 10 / V026-NEW-PROJECT-IDLE-COPY: 신규 프로젝트나 최근 생성 작업만 있는 경우
+        // "7일째 움직임이 없어요" 경고를 띄우지 않고 "아직 시작한 할일이 없어요"로 안내한다.
+        const activeRemainingPids = new Set(
+          remainingTasks.map(t => String((t && t.project_id) || '').trim()).filter(Boolean)
+        );
         const scopedProjectsForAge = scopePid
           ? rawProjects.filter(p => p && String(p.project_id || '') === scopePid)
-          : rawProjects.filter(Boolean);
+          : (activeRemainingPids.size > 0
+            ? rawProjects.filter(p => p && activeRemainingPids.has(String(p.project_id || '')))
+            : rawProjects.filter(Boolean));
         const projCreatedTimes = scopedProjectsForAge
-          .map(p => hmFiniteNonNeg(p && p.created_at))
+          .map(p => hmParseTsMs(p && p.created_at))
+          .filter(ts => ts !== null && ts > 0);
+        const taskTimes = countableTasks
+          .map(t => hmParseTsMs(t && (t.created_at ?? t.updated_at)))
           .filter(ts => ts !== null && ts > 0);
         const oldestProjCreated = projCreatedTimes.length > 0 ? Math.min(...projCreatedTimes) : null;
-        const isYoungProject = oldestProjCreated !== null && (nowMs - oldestProjCreated) < 7 * HOME_DAY_MS;
+        const oldestTaskCreated = taskTimes.length > 0 ? Math.min(...taskTimes) : null;
+        const isYoungProject = oldestProjCreated !== null
+          ? (nowMs - oldestProjCreated) < 7 * HOME_DAY_MS
+          : (oldestTaskCreated !== null && (nowMs - oldestTaskCreated) < 7 * HOME_DAY_MS);
         status = {
           tone: 'muted',
           rule: 5,
