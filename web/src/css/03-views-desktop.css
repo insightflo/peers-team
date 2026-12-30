@@ -125,18 +125,19 @@
 .task-card .tc-actions.w2-blocked-acts{display:grid;grid-template-columns:1fr 1fr;gap:5px;width:100%}
 .task-card .tc-actions.w2-blocked-acts>button{width:100%;justify-content:center;text-align:center}
 .kanban-cols{display:grid;grid-template-columns:repeat(4,minmax(220px,1fr));gap:10px;align-items:start}
-.kanban-col{background:var(--card-bg);border:1px solid var(--border);border-radius:var(--r-card);padding:9px;display:flex;flex-direction:column;gap:8px}
+.kanban-col{background:var(--surface-3);border:0;border-radius:var(--r-card);padding:9px;display:flex;flex-direction:column;gap:8px}
+.kanban-col-body{display:flex;flex-direction:column;gap:8px}
 .kanban-col-head{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0;font-weight:700;font-size:12px;padding:2px 4px}
 .kanban-col-head > span:first-child{min-width:0;flex:1;overflow:hidden}
 .kanban-col-head > span:first-child > span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .task-card{
-  background:var(--card-inner);border:1px solid var(--border);border-radius:var(--r-card);
+  background:var(--klic-panel);border:1px solid var(--border);border-radius:var(--r-card);
   padding:9px 10px;display:flex;flex-direction:column;gap:6px;cursor:pointer;
   overflow:hidden;min-width:0;
   transition:border-color .12s,transform .1s;box-shadow:var(--shadow-sm);
 }
 .task-card:hover{border-color:var(--border-2);transform:translateY(-1px)}
-.task-card.selected{border-color:var(--border-2);box-shadow:var(--shadow-md);background:var(--surface-2)}
+.task-card.selected{border-color:var(--klic-accent);box-shadow:var(--shadow-md);background:var(--klic-selected)}
 .task-card .tc-top{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;font:600 10.5px var(--mono);color:var(--soft);min-width:0}
 .task-card .tc-area{font:600 10.5px var(--mono);color:var(--cyan)}
 .task-card .tc-title{font-weight:700;font-size:12px;line-height:1.35;overflow-wrap:anywhere}
@@ -1429,6 +1430,12 @@ tr:hover td{background:var(--surface-2)}
   background:var(--surface);color:var(--text);border-color:var(--border-2);
 }
 :root[data-theme="dark"] .baalda-col.deny.has-viol{background:var(--red-bg);border-color:var(--red-bd)}
+:root[data-theme="dark"] .kanban-col{background:var(--card-inner);border:0}
+:root[data-theme="dark"] .kanban-col.wip-exceeded{border:1px solid var(--amber-bd)}
+:root[data-theme="dark"] .kanban-col.drop-over{border:2px dashed var(--klic-accent);background:var(--klic-selected)}
+:root[data-theme="dark"] .task-card{background:var(--surface-2)}
+:root[data-theme="dark"] .task-card.is-checked{border-color:var(--cyan);background:var(--cyan-bg)}
+:root[data-theme="dark"] .task-card.selected{background:var(--klic-selected);border-color:var(--klic-accent)}
 :root[data-theme="dark"] .wbs-row.ms-row{background:var(--surface-2)}
 :root[data-theme="dark"] .cal-cell.other-month{background:var(--surface-2)}
 :root[data-theme="dark"] .inf-rail-sec-spacer{background:rgba(255,255,255,.04)}
@@ -1850,7 +1857,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 .tc-qbtn:hover{background:var(--charcoal);color:var(--charcoal-text)}
 .kanban-col{transition:border-color .14s,background .14s}
 .kanban-col.drop-over{border:2px dashed var(--cyan);background:var(--cyan-bg)}
-.kanban-col.wip-exceeded{border-color:var(--amber-bd)}
+.kanban-col.wip-exceeded{border:1px solid var(--amber-bd)}
 .kanban-col.collapsed-col{
   min-width:40px;max-width:44px;flex:0 0 42px;padding:8px 4px;align-items:center;cursor:pointer;
 }
