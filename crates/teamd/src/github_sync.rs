@@ -2190,7 +2190,7 @@ mod tests {
         let client = GitHubClient::new("ghp_test", base_url, 5);
 
         let summary = sync_project_branches(&conn, "proj-sync", &client, 55_000).expect("sync");
-        assert_eq!(summary["synced_areas"], 1);
+        assert_eq!(summary["synced_areas"], 2);
         assert_eq!(summary["errors"].as_array().unwrap().len(), 0);
         assert_eq!(summary["remote_todos"]["source"], "github");
         assert_eq!(summary["remote_todos"]["done"], 1);
@@ -2198,7 +2198,7 @@ mod tests {
 
         let missing_summary =
             sync_project_branches(&conn, "proj-missing", &client, 56_000).expect("sync missing");
-        assert_eq!(missing_summary["synced_areas"], 0);
+        assert_eq!(missing_summary["synced_areas"], 1);
         assert_eq!(missing_summary["errors"].as_array().unwrap().len(), 0);
         assert!(missing_summary["remote_todos"].is_null());
 

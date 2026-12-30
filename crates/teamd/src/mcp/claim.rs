@@ -987,7 +987,7 @@ pub(super) fn claim_or_transition(
 /// Pick what the caller can work on now: its own open tasks first, then free ones by
 /// priority. Finished work of other agents that still needs a check, and tasks that only
 /// wait for others, are returned separately.
-pub(super) fn next_tasks(
+pub(crate) fn next_tasks(
     conn: &Connection,
     tasks: Vec<Value>,
     host_id: Option<&str>,
@@ -1061,7 +1061,25 @@ pub(super) fn next_tasks(
         }
     }
     ready.sort_by_key(|(mine, task)| {
-        (!mine, text(task, "priority").unwrap_or("P9").to_string())
+        let prio_rank = match text(task, "priority").unwrap_or("") {
+            "P0" => 0u8,
+            "P1" => 1,
+            "P2" => 2,
+            "P3" => 3,
+            _ => 9,
+        };
+        let sort_order = task.get("sort_order").and_then(Value::as_i64).unwrap_or(0);
+        let has_manual_sort = if sort_order > 0 { 0u8 } else { 1u8 };
+        let due_at = task.get("due_at").and_then(Value::as_i64).unwrap_or(i64::MAX);
+        let created_at = task.get("created_at").and_then(Value::as_i64).unwrap_or(i64::MAX);
+        (
+            !mine,
+            prio_rank,
+            has_manual_sort,
+            sort_order,
+            due_at,
+            created_at,
+        )
     });
     let total = ready.len();
     let shown: Vec<Value> = ready.into_iter().take(limit).map(|(_, task)| task).collect();

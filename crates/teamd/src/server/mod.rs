@@ -40,6 +40,7 @@ use teamd_core::seed;
 use teamd_core::state_machine::{self, LeaseWatchdog};
 
 mod access;
+mod idempotency;
 mod interactions;
 pub(crate) mod limits;
 mod mcp_gateway;
@@ -53,8 +54,11 @@ mod evidence_link_tests;
 mod people_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod ux_p0_w2_tests;
 
 use access::*;
+use idempotency::*;
 use interactions::*;
 use limits::*;
 use mcp_gateway::*;

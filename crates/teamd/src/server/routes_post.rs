@@ -841,12 +841,34 @@ pub(super) fn handle_post(
 
     // POST /api/projects
     if path == "/api/projects" {
+        let idem_key = match extract_idempotency_key(req, &body) {
+            Ok(k) => k,
+            Err(resp) => return resp,
+        };
+        let req_hash = idem_key
+            .as_ref()
+            .map(|_| db::canonical_request_hash(&body));
+        let scope = idempotency_scope("POST /api/projects", access);
         let created = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            match db::create_project(&conn, &body) {
+            if let (Some(k), Some(h)) = (idem_key.as_deref(), req_hash.as_deref()) {
+                match check_idempotency(&conn, &scope, k, h) {
+                    Ok(Some(resp)) => return resp,
+                    Err(resp) => return resp,
+                    Ok(None) => {}
+                }
+            }
+            let c = match db::create_project(&conn, &body) {
                 Ok(c) => c,
                 Err(e) => return db_err_response(e),
+            };
+            let resp_body = json!({"project": c.clone()});
+            if let (Some(k), Some(h)) = (idem_key.as_deref(), req_hash.as_deref()) {
+                if let Err(e) = save_idempotency(&conn, &scope, k, h, 201, &resp_body) {
+                    return db_err_response(e);
+                }
             }
+            c
         };
         state.publish(
             "project_created",
@@ -857,12 +879,27 @@ pub(super) fn handle_post(
 
     // POST /api/milestones
     if path == "/api/milestones" {
+        let idem_key = match extract_idempotency_key(req, &body) {
+            Ok(k) => k,
+            Err(resp) => return resp,
+        };
+        let req_hash = idem_key
+            .as_ref()
+            .map(|_| db::canonical_request_hash(&body));
+        let scope = idempotency_scope("POST /api/milestones", access);
         let notify_agents = body
             .get("notify_agents")
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let created = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            if let (Some(k), Some(h)) = (idem_key.as_deref(), req_hash.as_deref()) {
+                match check_idempotency(&conn, &scope, k, h) {
+                    Ok(Some(resp)) => return resp,
+                    Err(resp) => return resp,
+                    Ok(None) => {}
+                }
+            }
             let mut ms = match db::create_milestone(&conn, &body) {
                 Ok(c) => c,
                 Err(e) => return db_err_response(e),
@@ -898,6 +935,11 @@ pub(super) fn handle_post(
                             .unwrap_or(json!(0)),
                     );
                     obj.insert("broadcast".to_string(), broadcast_info);
+                }
+            }
+            if let (Some(k), Some(h)) = (idem_key.as_deref(), req_hash.as_deref()) {
+                if let Err(e) = save_idempotency(&conn, &scope, k, h, 201, &ms) {
+                    return db_err_response(e);
                 }
             }
             ms
@@ -958,12 +1000,33 @@ pub(super) fn handle_post(
                 return agent_cannot_finish_response(refusal);
             }
         }
+        let idem_key = match extract_idempotency_key(req, &body) {
+            Ok(k) => k,
+            Err(resp) => return resp,
+        };
+        let req_hash = idem_key
+            .as_ref()
+            .map(|_| db::canonical_request_hash(&body));
+        let scope = idempotency_scope("POST /api/tasks", access);
         let created = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            match db::create_task(&conn, &body) {
+            if let (Some(k), Some(h)) = (idem_key.as_deref(), req_hash.as_deref()) {
+                match check_idempotency(&conn, &scope, k, h) {
+                    Ok(Some(resp)) => return resp,
+                    Err(resp) => return resp,
+                    Ok(None) => {}
+                }
+            }
+            let c = match db::create_task(&conn, &body) {
                 Ok(c) => c,
                 Err(e) => return db_err_response(e),
+            };
+            if let (Some(k), Some(h)) = (idem_key.as_deref(), req_hash.as_deref()) {
+                if let Err(e) = save_idempotency(&conn, &scope, k, h, 201, &c) {
+                    return db_err_response(e);
+                }
             }
+            c
         };
         state.publish(
             "task_created",
@@ -1487,6 +1550,157 @@ pub(super) fn handle_post(
         return HttpResponse::json(200, updated);
     }
 
+    // POST /api/tasks/<id>/member-check/approve — owner-only ("확인했어요")
+    if parts.len() == 5
+        && parts[0] == "api"
+        && parts[1] == "tasks"
+        && parts[3] == "member-check"
+        && parts[4] == "approve"
+    {
+        if !is_person_at_console(req, access) {
+            return HttpResponse::json(
+                403,
+                json!({
+                    "code": "owner_only",
+                    "error": "대표님만 콘솔에서 확인할 수 있습니다.",
+                }),
+            );
+        }
+        let task_id = parts[2];
+        let actor = access.user().unwrap_or("owner");
+        let updated = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            let res = db::with_transaction(&conn, |c| {
+                let task = db::get_task(c, task_id)?
+                    .ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))?;
+                let cur_status = task.get("status").and_then(Value::as_str).unwrap_or("");
+                if cur_status != "verifying" {
+                    return Err(DbError::Conflict(format!(
+                        "확인 대기(verifying) 상태인 할일만 확인할 수 있습니다. (현재: {cur_status})"
+                    )));
+                }
+                db::transition_task(
+                    c,
+                    task_id,
+                    "human_closed",
+                    actor,
+                    Some("owner_approved_member_done"),
+                    None,
+                    None,
+                )
+            });
+            match res {
+                Ok(u) => u,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish(
+            "task_transition",
+            Some(json!({
+                "task_id": task_id,
+                "status": "human_closed",
+            })),
+        );
+        return HttpResponse::json(200, json!({"ok": true, "task": updated}));
+    }
+
+    // POST /api/tasks/<id>/member-check/return — owner-only ("돌려보내기")
+    if parts.len() == 5
+        && parts[0] == "api"
+        && parts[1] == "tasks"
+        && parts[3] == "member-check"
+        && parts[4] == "return"
+    {
+        if !is_person_at_console(req, access) {
+            return HttpResponse::json(
+                403,
+                json!({
+                    "code": "owner_only",
+                    "error": "대표님만 콘솔에서 돌려보낼 수 있습니다.",
+                }),
+            );
+        }
+        let note = body
+            .get("note")
+            .or_else(|| body.get("comment"))
+            .or_else(|| body.get("return_note"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if note.is_empty() {
+            return HttpResponse::json(
+                400,
+                json!({"error": "고칠 점을 한 줄 적어 주세요."}),
+            );
+        }
+        if let Err(msg) = validate_byte_size("return note", note.len(), MAX_COMMENT_BODY_BYTES) {
+            return payload_too_large_response(msg);
+        }
+        let task_id = parts[2];
+        let actor = access.user().unwrap_or("owner");
+        let (updated, comment) = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            let res = db::with_transaction(&conn, |c| {
+                let task = db::get_task(c, task_id)?
+                    .ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))?;
+                let cur_status = task.get("status").and_then(Value::as_str).unwrap_or("");
+                if cur_status != "verifying" {
+                    return Err(DbError::Conflict(format!(
+                        "확인 대기(verifying) 상태인 할일만 돌려보낼 수 있습니다. (현재: {cur_status})"
+                    )));
+                }
+                let transitioned =
+                    db::transition_task(c, task_id, "running", actor, None, None, None)?;
+                let patch = json!({
+                    "via": "owner_return",
+                    "reason": note,
+                })
+                .to_string();
+                c.execute(
+                    "UPDATE task_audit
+                     SET detail = json_patch(COALESCE(detail, '{}'), ?1)
+                     WHERE seq = (
+                         SELECT seq FROM task_audit
+                         WHERE task_id = ?2 AND event = 'transition'
+                           AND json_extract(detail, '$.to') = 'running'
+                         ORDER BY seq DESC LIMIT 1
+                     )",
+                    rusqlite::params![patch, task_id],
+                )?;
+                let cmt = db::add_task_comment(
+                    c,
+                    task_id,
+                    actor,
+                    note,
+                    None,
+                    Some("member_check_return"),
+                    Some("comment"),
+                )?;
+                let refreshed = db::get_task(c, task_id)?.unwrap_or(transitioned);
+                Ok((refreshed, cmt))
+            });
+            match res {
+                Ok(pair) => pair,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish(
+            "task_transition",
+            Some(json!({
+                "task_id": task_id,
+                "status": "running",
+            })),
+        );
+        state.publish(
+            "task_comment",
+            Some(json!({
+                "task_id": task_id,
+                "comment_id": comment.get("comment_id").cloned().unwrap_or(Value::Null),
+            })),
+        );
+        return HttpResponse::json(200, json!({"ok": true, "task": updated, "comment": comment}));
+    }
+
     // POST /api/tasks/<id>/evidence/<evidence_id>/confirm-link
     if parts.len() == 6
         && parts[0] == "api"
@@ -1552,12 +1766,33 @@ pub(super) fn handle_post(
 
     // POST /api/threads
     if path == "/api/threads" {
+        let idem_key = match extract_idempotency_key(req, &body) {
+            Ok(k) => k,
+            Err(resp) => return resp,
+        };
+        let req_hash = idem_key
+            .as_ref()
+            .map(|_| db::canonical_request_hash(&body));
+        let scope = idempotency_scope("POST /api/threads", access);
         let created = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            match db::create_thread(&conn, &body) {
+            if let (Some(k), Some(h)) = (idem_key.as_deref(), req_hash.as_deref()) {
+                match check_idempotency(&conn, &scope, k, h) {
+                    Ok(Some(resp)) => return resp,
+                    Err(resp) => return resp,
+                    Ok(None) => {}
+                }
+            }
+            let c = match db::create_thread(&conn, &body) {
                 Ok(c) => c,
                 Err(e) => return db_err_response(e),
+            };
+            if let (Some(k), Some(h)) = (idem_key.as_deref(), req_hash.as_deref()) {
+                if let Err(e) = save_idempotency(&conn, &scope, k, h, 201, &c) {
+                    return db_err_response(e);
+                }
             }
+            c
         };
         if let Some(client) = state.broker_client.as_ref() {
             let status_str = created.get("status").and_then(Value::as_str).unwrap_or("");
