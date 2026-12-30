@@ -96,7 +96,7 @@
       const foot = ensureInspActionFooter();
       const qForm = document.getElementById('inspQuickForm');
       const mobQb = document.getElementById('mobInspQuickBar');
-      const supportsComment = Boolean(selObj && ['task', 'thread', 'inflight', 'milestone'].includes(selObj.type));
+      const supportsComment = Boolean(selObj && ['thread', 'inflight', 'milestone'].includes(selObj.type));
       if (!foot) {
         if (qForm) {
           qForm.hidden = !supportsComment;
@@ -1579,31 +1579,32 @@
       </div>
     `;
 
-    // ---- UXI-R04 (#56): 세부 이력 등록 폼 + 통합 활동 타임라인 ----
+    // ---- [8-09]: 단일 통합 흐름(메모·코멘트·막힘·결정·상태이력·연결된 논의) + 단일 입력창 ----
     const uxiWorklogHtml = `
-      <div class="insp-sec">
-        <h4>세부 이력 등록</h4>
-        <form id="taskWorklogForm" class="uxi-wl-form" autocomplete="off">
-          <div class="uxi-wl-kinds" role="group" aria-label="이력 종류 선택">
-            ${[['worklog', '작업 이력'], ['comment', '코멘트'], ['blocker', '차단 사유'], ['decision', '결정 메모']].map(([k, lbl]) => `<button type="button" class="uxi-wl-kind ${k === 'worklog' ? 'active' : ''}" data-wl-kind="${k}" aria-pressed="${k === 'worklog' ? 'true' : 'false'}">${lbl}</button>`).join('')}
-          </div>
-          <input type="hidden" name="entry_kind" value="worklog">
-          <textarea name="body" rows="2" placeholder="작업 진행 내역, 결정 사항, 차단 사유 등을 기록하세요..."></textarea>
-          <input type="text" name="evidence_ref" class="uxi-wl-ref" placeholder="참조 링크/증거 (선택) — 예: PR #41, docs/spec.md" autocomplete="off">
-          <button type="submit" class="btn sm primary uxi-wl-submit">이력 등록</button>
-        </form>
-      </div>
-      <div class="insp-sec">
-        <h4>통합 활동 타임라인</h4>
-        <div class="uxi-tl-filters" role="group" aria-label="타임라인 필터">
+      <div class="insp-sec uxi-unified-stream" id="taskUnifiedStream">
+        <h4>대화 · 기록</h4>
+        <div class="uxi-tl-filters" role="group" aria-label="기록 필터">
           <button type="button" class="uxi-tl-filter active" data-tl-filter="all">전체</button>
-          <button type="button" class="uxi-tl-filter" data-tl-filter="entries">이력·댓글</button>
+          <button type="button" class="uxi-tl-filter" data-tl-filter="entries">대화·메모</button>
           <button type="button" class="uxi-tl-filter" data-tl-filter="audit">상태 변경</button>
           <button type="button" class="uxi-tl-filter" data-tl-filter="evidence">검증</button>
         </div>
         <div id="taskUnifiedTimeline" class="uxi-timeline">
-          <div class="uxi-tl-loading" aria-busy="true" aria-label="타임라인 불러오는 중" style="display:flex;flex-direction:column;gap:6px"><div class="w4-skel-line" style="height:14px;width:72%"></div><div class="w4-skel-line" style="height:12px;width:92%"></div><div class="w4-skel-line" style="height:12px;width:58%"></div></div>
+          <div class="uxi-tl-loading" aria-busy="true" aria-label="기록 불러오는 중" style="display:flex;flex-direction:column;gap:6px"><div class="w4-skel-line" style="height:14px;width:72%"></div><div class="w4-skel-line" style="height:12px;width:92%"></div><div class="w4-skel-line" style="height:12px;width:58%"></div></div>
         </div>
+        <form id="taskWorklogForm" class="uxi-wl-form uxi-unified-composer" autocomplete="off">
+          <div class="uxi-unified-composer-row">
+            <input type="text" name="body" class="f-input" placeholder="이 할일에 한마디 남기기" aria-label="이 할일에 한마디 남기기" autocomplete="off">
+            <button type="submit" class="btn sm primary uxi-wl-submit">남기기</button>
+          </div>
+          <div class="uxi-unified-composer-meta">
+            <div class="uxi-wl-kinds" role="group" aria-label="기록 종류 선택">
+              ${[['comment', '코멘트'], ['worklog', '작업 이력'], ['blocker', '차단 사유'], ['decision', '결정 메모']].map(([k, lbl]) => `<button type="button" class="uxi-wl-kind ${k === 'comment' ? 'active' : ''}" data-wl-kind="${k}" aria-pressed="${k === 'comment' ? 'true' : 'false'}">${lbl}</button>`).join('')}
+            </div>
+            <input type="text" name="evidence_ref" class="uxi-wl-ref" placeholder="참조 링크 (선택)" aria-label="참조 링크 (선택)" autocomplete="off">
+          </div>
+          <input type="hidden" name="entry_kind" value="comment">
+        </form>
       </div>
     `;
     // [2-03]: Manual 5-status buttons moved inside ⋯ menu; body stays clean
@@ -2280,7 +2281,7 @@
       if (!entries.length) {
         const emptyMsg = uxiTlHasMore && uxiTlOffset > 0
           ? '현재 불러온 기록에는 해당 활동이 없습니다. 이전 기록을 더 불러와보세요.'
-          : '기록된 활동이 없습니다. 첫 작업 이력을 등록해보세요.';
+          : '아직 기록이 없어요. 아래에서 첫 한마디를 남겨 보세요.';
         tl.innerHTML = `${moreHtml}<div class="muted" style="font-size:12px">${emptyMsg}</div>`;
       } else {
         tl.innerHTML = `${moreHtml}${renderTaskUnifiedTimeline(entries)}`;
@@ -2323,14 +2324,37 @@
       try {
         const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/timeline`);
         const page = parsePagedHistoryResponse(r, 'entries');
-        uxiTlEntries = dedupeInspHistoryEntries(prependUniqueHistory(page.items, [], 'timeline'), 'timeline');
-        uxiTlTotal = page.total;
+        let merged = prependUniqueHistory(page.items, [], 'timeline');
+        if (rfThreads.length) {
+          const threadResults = await Promise.allSettled(
+            rfThreads.slice(0, 5).map(th => api(`/api/threads/${encodeURIComponent(th.thread_id)}`))
+          );
+          const extra = [];
+          threadResults.forEach((res, idx) => {
+            if (res.status !== 'fulfilled' || !res.value) return;
+            const th = rfThreads[idx];
+            const cmts = Array.isArray(res.value.comments) ? res.value.comments : [];
+            cmts.forEach(c => {
+              if (!c || !c.body) return;
+              extra.push({
+                ...c,
+                type: 'comment',
+                entry_kind: c.entry_kind || 'decision',
+                created_at: c.created_at || c.at || 0,
+                _thread_title: th && th.title ? th.title : '논의'
+              });
+            });
+          });
+          if (extra.length) merged = merged.concat(extra);
+        }
+        uxiTlEntries = dedupeInspHistoryEntries(merged, 'timeline');
+        uxiTlTotal = Math.max(page.total, uxiTlEntries.length);
         uxiTlOffset = page.offset;
         uxiTlHasMore = page.hasMore;
         renderUxiTimeline(false);
       } catch {
         const tl = document.getElementById('taskUnifiedTimeline');
-        if (tl) tl.innerHTML = '<div class="muted" style="font-size:12px">타임라인을 불러올 수 없습니다.</div>';
+        if (tl) tl.innerHTML = '<div class="muted" style="font-size:12px">기록을 불러올 수 없습니다.</div>';
       }
     };
     document.querySelectorAll('#inspBody [data-tl-filter]').forEach(b => b.addEventListener('click', () => {
@@ -2341,7 +2365,7 @@
     const uxiWlForm = document.getElementById('taskWorklogForm');
     uxiWlForm?.querySelectorAll('[data-wl-kind]').forEach(b => b.addEventListener('click', () => {
       const hidden = uxiWlForm.querySelector('[name="entry_kind"]');
-      if (hidden) hidden.value = b.dataset.wlKind || 'worklog';
+      if (hidden) hidden.value = b.dataset.wlKind || 'comment';
       uxiWlForm.querySelectorAll('[data-wl-kind]').forEach(x => {
         const on = x === b;
         x.classList.toggle('active', on);
@@ -2351,8 +2375,8 @@
     uxiWlForm?.addEventListener('submit', async ev => {
       ev.preventDefault();
       const body = (uxiWlForm.querySelector('[name="body"]')?.value || '').trim();
-      if (!body) return toast('이력 내용을 입력하세요.', 'err');
-      const entryKind = uxiWlForm.querySelector('[name="entry_kind"]')?.value || 'worklog';
+      if (!body) return toast('내용을 입력하세요.', 'err');
+      const entryKind = uxiWlForm.querySelector('[name="entry_kind"]')?.value || 'comment';
       const evidenceRef = (uxiWlForm.querySelector('[name="evidence_ref"]')?.value || '').trim() || null;
       const submitBtn = uxiWlForm.querySelector('.uxi-wl-submit');
       if (submitBtn) submitBtn.disabled = true;
@@ -2366,7 +2390,7 @@
         if (bodyEl) bodyEl.value = '';
         if (refEl) refEl.value = '';
         t.comment_count = (Number(t.comment_count) || 0) + 1;
-        toast('작업 이력이 등록되었습니다', 'ok');
+        toast('남겼어요', 'ok');
         await loadUxiTimeline();
         renderMainView();
       } catch (err) { toast(err.message, 'err'); }
@@ -3121,8 +3145,8 @@
           <h4>논의 스레드 (${comments.length})</h4>
           ${comments.length ? comments.map(c => `
             <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:7px 9px">
-              <div style="display:flex;justify-content:space-between;font:600 10px var(--mono);color:var(--muted)">
-                <span>${esc(resolvePeerDisplayName(c.author || '-'))}</span><span>${fmtTimeAgo(c.created_at)}</span>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font:600 10px var(--mono);color:var(--muted)">
+                <span style="display:inline-flex;align-items:center;gap:6px">${esc(resolvePeerDisplayName(c.author || '-'))}${renderCommentDeliveryStatus(c.delivery_status)}</span><span>${fmtTimeAgo(c.created_at)}</span>
               </div>
               <div style="font-size:11.5px;margin-top:3px">${esc(c.body)}</div>
             </div>
