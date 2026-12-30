@@ -2,6 +2,282 @@
   // =========================================================
   // 뷰 ① 목표·일정 — 자유 조정 WBS 트리 + 인터랙티브 간트 차트
   // =========================================================
+  function wbsSafeSortOrder(v) {
+    if (v === null || v === undefined || v === '') return 0;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.trunc(n) : 0;
+  }
+
+  function wbsFindMilestoneTitle(milestoneId) {
+    const id = String(milestoneId || '').trim();
+    if (!id) return '';
+    const pools = [
+      ...(state.overview?.milestones || []),
+      ...(state.wbs?.milestones || []),
+      ...(state.milestones || []),
+    ];
+    const found = pools.find(m => m && String(m.milestone_id || '') === id);
+    return found && found.title ? String(found.title) : '';
+  }
+
+  function wbsShowQuickAddToast(created, title, assignedMilestoneId) {
+    const taskId = created && created.task_id ? String(created.task_id) : '';
+    const msId = assignedMilestoneId ? String(assignedMilestoneId).trim() : '';
+    const msTitle = msId ? (wbsFindMilestoneTitle(msId) || '선택한 목표') : '';
+    const shortTitle = title ? `"${truncText(title, 22)}"` : '새 할일';
+    const msg = msId
+      ? `‘${msTitle}’에 ${shortTitle} 할일을 추가했어요`
+      : `‘목표 없음’에 ${shortTitle} 할일을 추가했어요`;
+    if (!taskId) {
+      toast(msg, 'ok');
+      return;
+    }
+    toast(msg, 'ok', {
+      label: '목표 고르기',
+      onClick: async () => {
+        try {
+          await refreshAll();
+          await openRef({ kind: 'task', id: taskId });
+          requestAnimationFrame(() => {
+            const disc = document.querySelector('#inspBody details.mob-edit-disclosure');
+            if (disc) disc.open = true;
+            const sel = document.getElementById('itMilestone');
+            if (sel) {
+              sel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              try { sel.focus(); } catch {}
+            }
+          });
+        } catch (err) { toast(err.message || '상세를 열지 못했어요.', 'err'); }
+      }
+    });
+    const wrap = document.getElementById('toastWrap');
+    const toastEl = wrap && wrap.lastElementChild;
+    const closeBtn = toastEl && toastEl.querySelector('.toast-x');
+    if (toastEl && closeBtn && !toastEl.querySelector('[data-qa-undo]')) {
+      const undoBtn = document.createElement('button');
+      undoBtn.type = 'button';
+      undoBtn.className = 'toast-act';
+      undoBtn.dataset.qaUndo = taskId;
+      undoBtn.setAttribute('aria-label', '방금 추가한 할일 취소하기');
+      undoBtn.textContent = '되돌리기';
+      undoBtn.addEventListener('click', async () => {
+        undoBtn.disabled = true;
+        try {
+          await api(`/api/tasks/${encodeURIComponent(taskId)}/transition`, {
+            method: 'POST',
+            body: JSON.stringify({ status: 'cancelled', actor: 'human', close_reason: '방금 추가 취소' })
+          });
+          toast('방금 추가한 할일을 취소했어요.', 'ok');
+          await refreshAll();
+        } catch (err) {
+          toast(err.message || '되돌리지 못했어요.', 'err');
+        } finally {
+          closeBtn.click();
+        }
+      });
+      toastEl.insertBefore(undoBtn, closeBtn);
+    }
+  }
+
+  async function wbsMoveTaskStep(taskId, dir) {
+    const t = findWbsTask(taskId) || (state.tasks || []).find(x => x && x.task_id === taskId);
+    if (!t) return;
+    const msKey = String(t.milestone_id || '');
+    const parentKey = String(t.parent_task_id || '');
+    const allTasks = Array.isArray(state.tasks) && state.tasks.length ? state.tasks : [t];
+    const siblings = allTasks
+      .filter(x => x && String(x.milestone_id || '') === msKey && String(x.parent_task_id || '') === parentKey)
+      .slice()
+      .sort((a, b) => {
+        const sDiff = wbsSafeSortOrder(a.sort_order) - wbsSafeSortOrder(b.sort_order);
+        if (sDiff) return sDiff;
+        return (Number(a.created_at) || 0) - (Number(b.created_at) || 0);
+      });
+    const idx = siblings.findIndex(x => x.task_id === taskId);
+    if (idx < 0 || siblings.length < 2) {
+      const curSort = wbsSafeSortOrder(t.sort_order);
+      const nextSort = dir === 'up' ? Math.max(0, curSort - 1) : curSort + 1;
+      if (nextSort === curSort) {
+        toast('이미 맨 위예요.', 'info');
+        return;
+      }
+      try {
+        await api(`/api/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body: JSON.stringify({ sort_order: nextSort }) });
+        await refreshAll();
+      } catch (err) { toast(err.message, 'err'); }
+      return;
+    }
+    const targetIdx = dir === 'up' ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= siblings.length) {
+      toast(dir === 'up' ? '이미 맨 위예요.' : '이미 맨 아래예요.', 'info');
+      return;
+    }
+    const nextOrder = siblings.slice();
+    const [moved] = nextOrder.splice(idx, 1);
+    nextOrder.splice(targetIdx, 0, moved);
+    const hasTies = siblings.some((x, i) => i > 0 && wbsSafeSortOrder(x.sort_order) === wbsSafeSortOrder(siblings[i - 1].sort_order));
+    try {
+      if (hasTies) {
+        for (let i = 0; i < nextOrder.length; i++) {
+          const item = nextOrder[i];
+          const wanted = i + 1;
+          if (wbsSafeSortOrder(item.sort_order) !== wanted) {
+            await api(`/api/tasks/${encodeURIComponent(item.task_id)}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ sort_order: wanted })
+            });
+          }
+        }
+      } else {
+        const a = siblings[idx];
+        const b = siblings[targetIdx];
+        const sortA = wbsSafeSortOrder(a.sort_order);
+        const sortB = wbsSafeSortOrder(b.sort_order);
+        await api(`/api/tasks/${encodeURIComponent(a.task_id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ sort_order: sortB })
+        });
+        await api(`/api/tasks/${encodeURIComponent(b.task_id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ sort_order: sortA })
+        });
+      }
+      await refreshAll();
+    } catch (err) { toast(err.message, 'err'); }
+  }
+
+  function openCancelTaskModal(task, opts = {}) {
+    if (!task || !task.task_id) return;
+    const tid = String(task.task_id);
+    const st = String(task.status || '').toLowerCase();
+    const isActive = ['running', 'dispatched', 'accepted', 'verifying'].includes(st);
+    const reasons = ['중복이에요', '방향이 바뀌었어요', '잘못 만들었어요', '기타'];
+    const bodyHtml = `
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div style="font-size:13px"><b>${esc(task.title || '할일')}</b>을(를) ‘안 하기로’ 바꿀까요?</div>
+        ${isActive ? `<div class="insp-reason-note is-danger" role="alert" style="margin:0">하는 중이에요. 멈추라고 알릴까요? 취소 처리하면 ‘취소됨’으로 옮겨지고 언제든 다시 살릴 수 있어요.</div>` : `<div class="muted" style="font-size:12px">취소된 할일은 진행률에서 빠지며, 상세 화면에서 언제든 ‘다시 살리기’로 되돌릴 수 있어요.</div>`}
+        <fieldset style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:0;display:flex;flex-direction:column;gap:8px">
+          <legend style="font-size:12px;font-weight:600;padding:0 4px">이유 고르기</legend>
+          ${reasons.map((r, i) => `
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
+              <input type="radio" name="cancelTaskReason" value="${esc(r)}" ${i === 0 ? 'checked' : ''}>
+              <span>${esc(r)}</span>
+            </label>
+          `).join('')}
+        </fieldset>
+        <div class="f-group">
+          <label class="f-label" for="cancelTaskNote">한 줄 메모 (선택)</label>
+          <input id="cancelTaskNote" class="f-input" type="text" placeholder="예: 비슷한 할일로 합쳤어요" autocomplete="off">
+        </div>
+        <div id="cancelTaskErr" class="pt-inline-err" role="alert" hidden></div>
+      </div>
+    `;
+    openModal(isActive ? '하는 중인 할일 안 하기로' : '할일 안 하기로', bodyHtml, async () => {
+      const picked = document.querySelector('input[name="cancelTaskReason"]:checked')?.value || '잘못 만들었어요';
+      const note = (document.getElementById('cancelTaskNote')?.value || '').trim();
+      const closeReason = note ? `${picked} — ${note}` : picked;
+      const errBox = document.getElementById('cancelTaskErr');
+      try {
+        await api(`/api/tasks/${encodeURIComponent(tid)}/transition`, {
+          method: 'POST',
+          body: JSON.stringify({ status: 'cancelled', actor: 'human', close_reason: closeReason })
+        });
+        closeModal();
+        toast(`"${truncText(task.title || '할일', 22)}" 안 하기로 바꿨어요`, 'ok', {
+          label: '되돌리기',
+          onClick: async () => {
+            try {
+              await api(`/api/tasks/${encodeURIComponent(tid)}/transition`, {
+                method: 'POST',
+                body: JSON.stringify({ status: 'queued', actor: 'human' })
+              });
+              toast('할일을 대기 목록으로 다시 살렸어요.', 'ok');
+              await refreshAll();
+              if (typeof opts.onDone === 'function') await opts.onDone();
+            } catch (err) { toast(err.message || '다시 살리지 못했어요.', 'err'); }
+          }
+        });
+        await refreshAll();
+        if (typeof opts.onDone === 'function') await opts.onDone();
+      } catch (err) {
+        if (errBox) {
+          errBox.textContent = err.message || '취소 처리에 실패했어요.';
+          errBox.hidden = false;
+        }
+        toast(err.message || '취소 처리에 실패했어요.', 'err');
+      }
+    });
+    const submitBtn = document.getElementById('btnSubmitModal');
+    const cancelBtn = document.getElementById('btnCancelModal');
+    if (submitBtn) {
+      submitBtn.textContent = isActive ? '멈추고 안 하기로' : '안 하기로';
+      submitBtn.classList.remove('primary');
+      submitBtn.classList.add('danger');
+    }
+    if (cancelBtn) cancelBtn.textContent = '닫기';
+    const noteInp = document.getElementById('cancelTaskNote');
+    noteInp?.addEventListener('keydown', e => {
+      const ime = (typeof isImeComposing === "function") ? isImeComposing(e) : Boolean(e && (e.isComposing || e.keyCode === 229 || e.which === 229));
+      if (ime) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        document.getElementById('btnSubmitModal')?.click();
+      }
+    });
+  }
+
+  function openCancelMilestoneModal(milestone, opts = {}) {
+    if (!milestone || !milestone.milestone_id) return;
+    const mid = String(milestone.milestone_id);
+    const bodyHtml = `
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <div style="font-size:13px"><b>${esc(milestone.title || '목표')}</b>을(를) ‘안 하기로’ 바꿀까요?</div>
+        <div class="muted" style="font-size:12px">‘취소됨’ 상태로 바뀌며 지연·위험 표시에서 빠집니다. 언제든 ‘다시 살리기’로 되돌릴 수 있어요.</div>
+        <div id="cancelMsErr" class="pt-inline-err" role="alert" hidden></div>
+      </div>
+    `;
+    openModal('목표 안 하기로', bodyHtml, async () => {
+      const errBox = document.getElementById('cancelMsErr');
+      const prevStatus = String(milestone.status || 'active');
+      try {
+        await api(`/api/milestones/${encodeURIComponent(mid)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'cancelled' })
+        });
+        closeModal();
+        toast(`"${truncText(milestone.title || '목표', 22)}" 안 하기로 바꿨어요`, 'ok', {
+          label: '되돌리기',
+          onClick: async () => {
+            try {
+              await api(`/api/milestones/${encodeURIComponent(mid)}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ status: prevStatus === 'cancelled' ? 'active' : prevStatus })
+              });
+              toast('목표를 다시 살렸어요.', 'ok');
+              await refreshAll();
+              if (typeof opts.onDone === 'function') await opts.onDone();
+            } catch (err) { toast(err.message || '다시 살리지 못했어요.', 'err'); }
+          }
+        });
+        await refreshAll();
+        if (typeof opts.onDone === 'function') await opts.onDone();
+      } catch (err) {
+        if (errBox) {
+          errBox.textContent = err.message || '목표 취소 처리에 실패했어요.';
+          errBox.hidden = false;
+        }
+        toast(err.message || '목표 취소 처리에 실패했어요.', 'err');
+      }
+    });
+    const submitBtn = document.getElementById('btnSubmitModal');
+    const cancelBtn = document.getElementById('btnCancelModal');
+    if (submitBtn) {
+      submitBtn.textContent = '안 하기로';
+      submitBtn.classList.remove('primary');
+      submitBtn.classList.add('danger');
+    }
+    if (cancelBtn) cancelBtn.textContent = '닫기';
+  }
   function getActiveWbsMilestoneFilter() {
     const fromState = String((state && (state.milestoneId || state.selectedMilestone)) || '').trim();
     if (fromState) return fromState;
@@ -417,8 +693,11 @@
                     <button type="button" class="wbs-date-pill tabular-nums" data-wbs-open-date="ms:${esc(m.milestone_id)}" title="${fmtIsoInput(m.start_at)} ~ ${fmtIsoInput(m.due_at)} (눌러서 바꾸기)">${fmtDateRange(m.start_at, m.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag tabular-nums" title="마감 지남">${esc(wbsFormatDaysLate(m.due_at, nowMs, DAY))}</span>` : ''}
                   </div>
                   <div class="wbs-c-stat">${milestoneHealthBadge(m)}</div>
-                  <div class="wbs-c-act">
+                  <div class="wbs-c-act" style="gap:3px">
                     <button type="button" class="btn xs cyan" data-wbs-bcast="${esc(m.milestone_id)}" title="받는 쪽과 보낼 글을 확인한 뒤 공지합니다">팀 공지</button>
+                    ${m.status === 'cancelled'
+                      ? `<button type="button" class="btn xs ghost" data-wbs-ms-restore="${esc(m.milestone_id)}" title="취소한 목표 다시 살리기" aria-label="${esc(m.title)} 다시 살리기">다시 살리기</button>`
+                      : `<button type="button" class="btn xs ghost" data-wbs-ms-cancel="${esc(m.milestone_id)}" title="이 목표를 안 하기로 표시" aria-label="${esc(m.title)} 안 하기로">안 하기로</button>`}
                   </div>
                 </div>
               `;
@@ -594,11 +873,7 @@
           const act = btn.dataset.wbsAct;
           closeMobActionSheet();
           if (act === 'up' || act === 'dn') {
-            const nextSort = Math.max(0, Number(t.sort_order || 10) + (act === 'up' ? -10 : 10));
-            try {
-              await api(`/api/tasks/${encodeURIComponent(tid)}`, { method: 'PATCH', body: JSON.stringify({ sort_order: nextSort }) });
-              await refreshAll();
-            } catch (err) { toast(err.message, 'err'); }
+            await wbsMoveTaskStep(tid, act);
           } else if (act === 'sub') {
             openAddTaskModal(tid);
           } else if (act === 'insp') {
@@ -741,7 +1016,12 @@
         }
       };
       inp.addEventListener('blur', commit);
-      inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') inp.blur(); if (ev.key === 'Escape') renderWbsView(el); });
+      inp.addEventListener('keydown', ev => {
+        const ime = (typeof isImeComposing === "function") ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+        if (ime) return;
+        if (ev.key === 'Enter') inp.blur();
+        if (ev.key === 'Escape') renderWbsView(el);
+      });
     }));
     // 컴팩트 날짜 클릭 → 인스펙터 날짜 입력 포커스
     el.querySelectorAll('[data-wbs-open-date]').forEach(btn => btn.addEventListener('click', async e => {
@@ -761,16 +1041,28 @@
       e.stopPropagation();
       await broadcastMilestone(b.dataset.wbsBcast);
     }));
+    el.querySelectorAll('[data-wbs-ms-cancel]').forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      const mid = b.dataset.wbsMsCancel;
+      const m = msList.find(x => x && x.milestone_id === mid);
+      if (m) openCancelMilestoneModal(m);
+    }));
+    el.querySelectorAll('[data-wbs-ms-restore]').forEach(b => b.addEventListener('click', async e => {
+      e.stopPropagation();
+      const mid = b.dataset.wbsMsRestore;
+      try {
+        await api(`/api/milestones/${encodeURIComponent(mid)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'active' })
+        });
+        toast('목표를 다시 살렸어요.', 'ok');
+        await refreshAll();
+      } catch (err) { toast(err.message || '다시 살리지 못했어요.', 'err'); }
+    }));
     el.querySelectorAll('[data-wbs-move]').forEach(b => b.addEventListener('click', async e => {
       e.stopPropagation();
       const [dir, id] = b.dataset.wbsMove.split(':');
-      const t = findWbsTask(id);
-      if (!t) return;
-      const nextSort = Math.max(0, Number(t.sort_order || 10) + (dir === 'up' ? -10 : 10));
-      try {
-        await api(`/api/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ sort_order: nextSort }) });
-        await refreshAll();
-      } catch (err) { toast(err.message, 'err'); }
+      await wbsMoveTaskStep(id, dir);
     }));
     el.querySelectorAll('[data-wbs-sub]').forEach(b => b.addEventListener('click', e => {
       e.stopPropagation();
@@ -1413,31 +1705,40 @@
       pop.querySelectorAll('#calPopKind button').forEach(x => x.classList.toggle('active', x === b));
       pop.querySelector('#calPopAreaWrap').style.display = kind === 'task' ? 'flex' : 'none';
     }));
+    pop.querySelector('#calPopTitle')?.addEventListener('keydown', e => {
+      const ime = (typeof isImeComposing === "function") ? isImeComposing(e) : Boolean(e && (e.isComposing || e.keyCode === 229 || e.which === 229));
+      if (ime) return;
+      if (e.key === 'Enter') { e.preventDefault(); pop.querySelector('#btnSaveCalPop')?.click(); }
+      else if (e.key === 'Escape') { e.preventDefault(); closeQuickPop(); }
+    });
     pop.querySelector('#btnSaveCalPop').addEventListener('click', async () => {
       const title = pop.querySelector('#calPopTitle').value.trim();
       if (!title) return toast('제목을 입력하세요.', 'err');
       const pid = activeProjectIdFallback();
+      const activeMsId = state.milestoneId ? String(state.milestoneId).trim() : null;
       try {
         if (kind === 'ms') {
           await api('/api/milestones', {
             method: 'POST',
             body: JSON.stringify({ project_id: pid, title, start_at: parseIsoDateMs(isoDate, false), due_at: parseIsoDateMs(isoDate, true) })
           });
+          closeQuickPop();
+          toast('목표가 추가되었습니다.', 'ok');
         } else {
-          await api('/api/tasks', {
+          const created = await api('/api/tasks', {
             method: 'POST',
             body: JSON.stringify({
               project_id: pid,
               area_id: pop.querySelector('#calPopArea').value || (arList[0]?.area_id || 'shared'),
-              milestone_id: state.milestoneId || msList[0]?.milestone_id || null,
+              milestone_id: activeMsId,
               title,
               start_at: parseIsoDateMs(isoDate, false),
               due_at: parseIsoDateMs(isoDate, true)
             })
           });
+          closeQuickPop();
+          wbsShowQuickAddToast(created, title, activeMsId);
         }
-        closeQuickPop();
-        toast('일정이 추가되었습니다.', 'ok');
         await refreshAll();
       } catch (err) { toast(err.message, 'err'); }
     });
