@@ -117,6 +117,9 @@ CREATE TABLE IF NOT EXISTS areas (
   last_synced_at  INTEGER,
   approved_by     TEXT,
   approved_at     INTEGER,
+  rejected_by     TEXT,
+  rejected_at     INTEGER,
+  rejected_reason TEXT,
   created_at      INTEGER NOT NULL,
   recent_commits_json TEXT,
   pr_title        TEXT,
@@ -746,6 +749,9 @@ pub fn init_db(conn: &Connection) -> Result<(), DbError> {
         "description",
         "TEXT NOT NULL DEFAULT ''",
     )?;
+    ensure_column(conn, "areas", &area_cols, "rejected_by", "TEXT")?;
+    ensure_column(conn, "areas", &area_cols, "rejected_at", "INTEGER")?;
+    ensure_column(conn, "areas", &area_cols, "rejected_reason", "TEXT")?;
 
     let thread_cols = table_columns(conn, "threads")?;
     for (col, def) in [

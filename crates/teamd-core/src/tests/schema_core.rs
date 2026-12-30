@@ -370,6 +370,52 @@ fn test_glob_overlap_and_unapproved_area_block() {
 }
 
 #[test]
+fn test_reject_restore_and_approve_area() {
+    let conn = setup_seeded();
+
+    // Missing area returns NotFound
+    assert!(matches!(
+        reject_area(&conn, "no-such-area", "human", Some("nope")).unwrap_err(),
+        DbError::NotFound(_)
+    ));
+    assert!(matches!(
+        restore_area(&conn, "no-such-area").unwrap_err(),
+        DbError::NotFound(_)
+    ));
+
+    // Reject unapproved area ('infra') with whitespace-padded reason
+    let rejected = reject_area(&conn, "infra", "  owner ", Some("  not needed yet  ")).unwrap();
+    assert_eq!(rejected["rejected_by"], "owner");
+    assert!(rejected["rejected_at"].is_i64());
+    assert_eq!(rejected["rejected_reason"], "not needed yet");
+
+    // Blank actor defaults to "human", blank reason clears to null
+    let re_rejected = reject_area(&conn, "infra", "   ", Some("   ")).unwrap();
+    assert_eq!(re_rejected["rejected_by"], "human");
+    assert!(re_rejected["rejected_reason"].is_null());
+
+    // Restore clears rejection metadata
+    let restored = restore_area(&conn, "infra").unwrap();
+    assert!(restored["rejected_by"].is_null());
+    assert!(restored["rejected_at"].is_null());
+    assert!(restored["rejected_reason"].is_null());
+
+    // Approving a rejected area clears rejection metadata
+    let _ = reject_area(&conn, "infra", "human", Some("defer")).unwrap();
+    let approved = approve_area(&conn, "infra", "human").unwrap();
+    assert_eq!(approved["approved_by"], "human");
+    assert!(approved["rejected_by"].is_null());
+    assert!(approved["rejected_at"].is_null());
+    assert!(approved["rejected_reason"].is_null());
+
+    // Rejecting an already-approved area returns Conflict
+    assert!(matches!(
+        reject_area(&conn, "infra", "human", Some("too late")).unwrap_err(),
+        DbError::Conflict(_)
+    ));
+}
+
+#[test]
 fn test_transition_auto_blocker_and_thread_resolve_followup() {
     let conn = setup_seeded();
 

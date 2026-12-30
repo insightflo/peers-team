@@ -738,7 +738,10 @@ pub fn approve_area(
 
     with_transaction(conn, |c| {
         c.execute(
-            "UPDATE areas SET approved_by = ?1, approved_at = ?2 WHERE area_id = ?3",
+            "UPDATE areas
+             SET approved_by = ?1, approved_at = ?2,
+                 rejected_by = NULL, rejected_at = NULL, rejected_reason = NULL
+             WHERE area_id = ?3",
             rusqlite::params![approver, ts, resolved_id],
         )?;
         Ok(())
@@ -751,6 +754,79 @@ pub fn approve_area(
     }
     Err(DbError::NotFound(format!(
         "Failed to retrieve approved area: {resolved_id}"
+    )))
+}
+
+/// Reject an unapproved proposed area, persisting actor, timestamp, and optional reason.
+pub fn reject_area(
+    conn: &Connection,
+    area_id: &str,
+    rejected_by: &str,
+    reason: Option<&str>,
+) -> Result<Value, DbError> {
+    let row = resolve_area_row(conn, area_id, None)?
+        .ok_or_else(|| DbError::NotFound(format!("Area not found: {area_id}")))?;
+    let resolved_id = map_str(&row, "area_id").unwrap_or("").to_string();
+    let project_id = map_str(&row, "project_id").unwrap_or("").to_string();
+    if map_str(&row, "approved_by")
+        .filter(|s| !s.trim().is_empty())
+        .is_some()
+    {
+        return Err(DbError::Conflict(format!(
+            "Cannot reject an already approved area: {resolved_id}"
+        )));
+    }
+    let actor = {
+        let s = rejected_by.trim();
+        if s.is_empty() { "human" } else { s }
+    };
+    let clean_reason = reason.map(str::trim).filter(|s| !s.is_empty());
+    let ts = now_ms();
+
+    with_transaction(conn, |c| {
+        c.execute(
+            "UPDATE areas
+             SET rejected_by = ?1, rejected_at = ?2, rejected_reason = ?3
+             WHERE area_id = ?4",
+            rusqlite::params![actor, ts, clean_reason, resolved_id],
+        )?;
+        Ok(())
+    })?;
+
+    for a in list_areas(conn, Some(&project_id))? {
+        if a.get("area_id").and_then(|v| v.as_str()) == Some(resolved_id.as_str()) {
+            return Ok(a);
+        }
+    }
+    Err(DbError::NotFound(format!(
+        "Failed to retrieve rejected area: {resolved_id}"
+    )))
+}
+
+/// Clear a rejection on an area so it returns to pending approval candidates.
+pub fn restore_area(conn: &Connection, area_id: &str) -> Result<Value, DbError> {
+    let row = resolve_area_row(conn, area_id, None)?
+        .ok_or_else(|| DbError::NotFound(format!("Area not found: {area_id}")))?;
+    let resolved_id = map_str(&row, "area_id").unwrap_or("").to_string();
+    let project_id = map_str(&row, "project_id").unwrap_or("").to_string();
+
+    with_transaction(conn, |c| {
+        c.execute(
+            "UPDATE areas
+             SET rejected_by = NULL, rejected_at = NULL, rejected_reason = NULL
+             WHERE area_id = ?1",
+            rusqlite::params![resolved_id],
+        )?;
+        Ok(())
+    })?;
+
+    for a in list_areas(conn, Some(&project_id))? {
+        if a.get("area_id").and_then(|v| v.as_str()) == Some(resolved_id.as_str()) {
+            return Ok(a);
+        }
+    }
+    Err(DbError::NotFound(format!(
+        "Failed to retrieve restored area: {resolved_id}"
     )))
 }
 
