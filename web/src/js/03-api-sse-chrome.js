@@ -141,6 +141,7 @@
         state.peopleIsLoopbackUrl = Boolean(pplRes.is_loopback_url);
         state.peopleUrlWarning = String(pplRes.warning || '');
       }
+      if (typeof markInitialDataLoaded === 'function') markInitialDataLoaded();
       if (!state.healthSnap) fetchHealthSnap(false).catch(() => {});
       if (typeof state._onDevicesUpdated === 'function') {
         try { state._onDevicesUpdated(state.devices); } catch {}
@@ -159,7 +160,7 @@
       if (err && err.status === 401 && state.auth && state.auth.auth_mode !== 'none') {
         return;
       }
-      setApiOffline(err.message);
+      setApiOffline(err);
     }
   }
 
@@ -237,21 +238,29 @@
     }
   }
 
-  function setApiOffline(msg) {
+  function setApiOffline(errOrMsg) {
+    const info = (typeof describeHubDisconnectKo === 'function')
+      ? describeHubDisconnectKo(errOrMsg)
+      : { title: '허브 컴퓨터가 응답하지 않아요', raw: String(errOrMsg?.message || errOrMsg || '') };
     document.getElementById('topApiChip')?.classList.remove('is-quiet-ok');
     document.getElementById('topApiDot').className = 'dot danger';
-    document.getElementById('topApiTxt').textContent = 'API 오프라인';
+    document.getElementById('topApiTxt').textContent = info.title;
     const bss = document.getElementById('bottomSseStatus');
-    if (bss) bss.innerHTML = `<span class="dot danger"></span> 연결 끊김 (${esc(msg)})`;
+    if (bss) bss.innerHTML = `<span class="dot danger"></span> ${esc(info.title)}`;
     const mobTxt = document.getElementById('mobMoreSseTxt');
-    if (mobTxt) mobTxt.textContent = '연결 끊김 · 오프라인';
+    if (mobTxt) mobTxt.textContent = info.title;
     const ob = document.getElementById('offlineBanner');
     if (ob) {
       ob.hidden = false;
-      const ot = document.getElementById('offlineTitle');
-      if (ot) ot.textContent = navigator.onLine === false ? '네트워크 오프라인' : 'teamd 서버(:8787)';
-      const em = document.getElementById('offlineErrMsg');
-      if (em) em.textContent = msg ? `(${msg})` : '';
+      if (typeof formatDisconnectBannerHtml === 'function') {
+        ob.innerHTML = formatDisconnectBannerHtml(errOrMsg);
+        ob.querySelector('#btnRetryOffline, [data-offline-retry]')?.addEventListener('click', () => refreshAll());
+      } else {
+        const ot = document.getElementById('offlineTitle');
+        if (ot) ot.textContent = info.title;
+        const em = document.getElementById('offlineErrMsg');
+        if (em) em.textContent = info.raw ? `(${info.raw})` : '';
+      }
     }
   }
 
