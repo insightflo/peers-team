@@ -143,7 +143,7 @@
 .ob-role-pills{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .ob-role-pill{
   display:inline-flex;align-items:center;gap:5px;min-height:30px;padding:0 11px;
-  border-radius:var(--r-pill);border:1px solid var(--border-2);background:var(--card-inner);
+  border-radius:var(--r-sm);border:1px solid var(--border-2);background:var(--card-inner);
   color:var(--soft);font-size:11.5px;font-weight:700;
   transition:transform .14s ease-out,opacity .14s ease-out;
 }
@@ -164,13 +164,13 @@
 }
 .ob-ready-pills{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
 .ob-ready-pill{
-  display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:var(--r-pill);
+  display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:5px;
   border:1px solid var(--border);background:var(--card-inner);color:var(--soft);
   font:600 10.5px var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap;
 }
 .ob-ready-pill.ok{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald-dark)}
-.ob-ready-pill.warn{background:var(--amber-bg);border-color:var(--amber-bd);color:var(--amber)}
-.ob-ready-pill.danger{background:var(--red-bg);border-color:var(--red-bd);color:var(--red)}
+.ob-ready-pill.warn{background:var(--amber-bg);border-color:var(--amber-bd);color:var(--amber);border-radius:var(--r-pill)}
+.ob-ready-pill.danger{background:var(--red-bg);border-color:var(--red-bd);color:var(--red);border-radius:var(--r-pill)}
 .ob-ready-pill.info{background:var(--cyan-bg);border-color:var(--cyan-bd);color:var(--cyan)}
 
 .ob-card-meta-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -186,11 +186,11 @@
 .ob-step-title-row{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
 .ob-step-badges{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
 .ob-est-badge{
-  font:600 10px var(--mono);font-variant-numeric:tabular-nums;padding:1px 6px;border-radius:var(--r-pill);
+  font:600 10px var(--mono);font-variant-numeric:tabular-nums;padding:1px 6px;border-radius:5px;
   background:var(--surface-3);color:var(--soft);border:1px solid var(--border);
 }
 .ob-rec-badge{
-  font:700 9.5px var(--mono);padding:1px 6px;border-radius:var(--r-pill);
+  font:700 9.5px var(--mono);padding:1px 6px;border-radius:5px;
   background:var(--cyan-bg);color:var(--cyan);border:1px solid var(--cyan-bd);
 }
 .ob-step.is-rec:not(.is-done){box-shadow:inset 3px 0 0 var(--cyan)}
@@ -209,7 +209,7 @@
 
 .ob-ex-bar{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:6px}
 .ob-ex-pill{
-  display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 9px;border-radius:var(--r-pill);
+  display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 9px;border-radius:var(--r-sm);
   border:1px solid var(--border-2);background:var(--card-inner);color:var(--soft);
   font-size:11px;font-weight:600;
   transition:transform .14s ease-out,opacity .14s ease-out;
