@@ -92,6 +92,51 @@
     return Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / HOME_DAY_MS);
   }
 
+  function hmFormatExactDateTime(ms) {
+    if (typeof formatExactDateTimeKo === 'function') return formatExactDateTimeKo(ms);
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    const d = new Date(n);
+    if (Number.isNaN(d.getTime())) return '';
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${y}-${m}-${day} ${hh}:${mm}`;
+  }
+
+  function hmFormatElapsedKo(val, unit = 'ms') {
+    if (typeof formatElapsedKo === 'function') return formatElapsedKo(val, unit);
+    const n = Number(val);
+    if (!Number.isFinite(n)) return '';
+    const ms = unit === 'minutes' ? Math.max(0, n) * 60000 : Math.max(0, n);
+    const mins = Math.floor(ms / 60000);
+    if (mins < 1) return '방금';
+    if (mins < 60) return `${mins}분`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs}시간`;
+    return `${Math.floor(hrs / 24)}일`;
+  }
+
+  function hmFormatDueKo(dueMs, nowMs) {
+    if (typeof formatDueKo === 'function') return formatDueKo(dueMs, nowMs);
+    if (dueMs === null || !Number.isFinite(dueMs) || dueMs <= 0) return '';
+    const dueDay = hmLocalDayIndex(dueMs);
+    const nowDay = hmLocalDayIndex(nowMs);
+    if (dueDay === null || nowDay === null) return '';
+    const diff = dueDay - nowDay;
+    if (diff === 0) return '오늘';
+    if (diff === 1) return '내일';
+    if (diff >= 2 && diff <= 7) return `${diff}일 남음`;
+    if (diff > 7) {
+      const d = new Date(dueMs);
+      return `${d.getMonth() + 1}월 ${d.getDate()}일`;
+    }
+    if (diff === -1) return '어제 마감';
+    return `${Math.abs(diff)}일 지남`;
+  }
+
   function hmDueCalendarMeta(dueMs, nowMs) {
     if (dueMs === null || !Number.isFinite(dueMs) || dueMs <= 0) return null;
     const dueDay = hmLocalDayIndex(dueMs);
@@ -108,20 +153,16 @@
       const over = -diff;
       return { daysLeft: diff, daysOverdue: over, isLate: true, isTodayPast: false, dueLabel: `${over}일 늦었어요`, dueBadge: `${over}일 지남` };
     }
-    return { daysLeft: diff, daysOverdue: 0, isLate: false, isTodayPast: false, dueLabel: `${diff}일 남았어요`, dueBadge: `D-${diff}` };
+    const badge = hmFormatDueKo(dueMs, nowMs);
+    return { daysLeft: diff, daysOverdue: 0, isLate: false, isTodayPast: false, dueLabel: diff === 1 ? '내일까지예요' : `${diff}일 남았어요`, dueBadge: badge };
   }
 
   function hmFormatWaitAge(createdAt, nowMs) {
     const ts = hmFiniteNonNeg(createdAt);
     if (ts === null || ts <= 0) return '';
-    const diffMs = Math.max(0, nowMs - ts);
-    const days = Math.floor(diffMs / HOME_DAY_MS);
-    if (days >= 1) return `${days}일째 기다림`;
-    const hours = Math.floor(diffMs / 3600000);
-    if (hours >= 1) return `${hours}시간째 기다림`;
-    const mins = Math.floor(diffMs / 60000);
-    if (mins >= 1) return `${mins}분째 기다림`;
-    return '방금 기다림';
+    const el = hmFormatElapsedKo(Math.max(0, nowMs - ts), 'ms');
+    if (!el || el === '방금') return '방금 기다림';
+    return `${el}째 기다림`;
   }
 
   function hmIsRawMetaSubtitle(raw) {
@@ -234,15 +275,10 @@
       if (sm !== null) ageMs = sm * 60000;
     }
     if (ageMs === null) {
-      return presence === 'online' ? '방금 전' : '신호 없음';
+      return presence === 'online' ? '방금' : '신호 없음';
     }
-    if (ageMs < 60000) return '방금 전';
-    const mins = Math.floor(ageMs / 60000);
-    if (mins < 60) return `${mins}분 전`;
-    const hours = Math.floor(mins / 60);
-    if (hours < 24) return `${hours}시간 전`;
-    const days = Math.floor(hours / 24);
-    return `${days}일 전`;
+    const el = hmFormatElapsedKo(ageMs, 'ms');
+    return el === '방금' ? '방금' : `${el} 전`;
   }
 
   function hmTaskSegmentKey(st) {
@@ -508,7 +544,10 @@
     const mins = hmFiniteNonNeg(t && t.device_silent_minutes);
     const dp = String((t && t.device_presence) || '').trim().toLowerCase();
     if (dp === 'never') return '연결된 장치에서 아직 신호가 없어요.';
-    if (mins !== null) return `${Math.floor(mins)}분째 신호가 없어요.`;
+    if (mins !== null) {
+      const el = hmFormatElapsedKo(Math.floor(mins), 'minutes');
+      return el === '방금' ? '방금 신호가 끊겼어요.' : `${el}째 신호가 없어요.`;
+    }
     return '진행 신호가 끊겼어요.';
   }
 
@@ -524,7 +563,10 @@
     const explicit = String((t && t.no_progress_reason) || '').trim();
     if (explicit) return explicit;
     const mins = hmFiniteNonNeg(t && t.no_progress_minutes);
-    if (mins !== null) return `${Math.floor(mins)}분째 소식 없음`;
+    if (mins !== null) {
+      const el = hmFormatElapsedKo(Math.floor(mins), 'minutes');
+      return el === '방금' ? '방금 소식 없음' : `${el}째 소식 없음`;
+    }
     return '소식 없음';
   }
 
@@ -1112,9 +1154,10 @@
             pct: isEmpty ? 0 : (s.count / total) * 100,
           }));
           const health = HOME_HEALTH_LABEL[e.meta.health] ? e.meta.health : 'on_track';
+          const dueLabel = e.meta.hasDue ? hmFormatDueDate(e.meta.dueMs, nowMs) : '마감 없음';
           let dDayLabel = '';
-          if (e.meta.hasDue && health !== 'done') {
-            dDayLabel = e.meta.dueBadge || '';
+          if (e.meta.hasDue && health !== 'done' && e.meta.dueBadge && e.meta.dueBadge !== dueLabel) {
+            dDayLabel = e.meta.dueBadge;
           }
           let timeline = null;
           if (e.meta.hasStart && e.meta.hasDue && e.meta.dueMs > e.meta.startMs) {
@@ -1148,7 +1191,8 @@
             healthLabel: HOME_HEALTH_LABEL[health],
             startMs: e.meta.startMs,
             dueMs: e.meta.dueMs,
-            dueLabel: e.meta.hasDue ? hmFormatDueDate(e.meta.dueMs, nowMs) : '마감 없음',
+            dueLabel,
+            dueExactTitle: e.meta.hasDue ? hmFormatExactDateTime(e.meta.dueMs) : '',
             daysLeft: e.meta.daysLeft,
             daysOverdue: e.meta.daysOverdue,
             dDayLabel,
@@ -1211,10 +1255,71 @@
     }
 
     // 4c. Participants (1 row per participant, hides raw device IDs, human assignees never show "신호 없음")
+    const threadByTaskId = new Map();
+    if (Array.isArray(opts.threads)) {
+      opts.threads.forEach(th => {
+        if (!th || typeof th !== 'object') return;
+        const tid = String(th.task_id || '').trim();
+        if (!tid) return;
+        const prev = threadByTaskId.get(tid);
+        const prevAt = prev ? (hmFiniteNonNeg(prev.updated_at ?? prev.created_at) ?? 0) : -1;
+        const curAt = hmFiniteNonNeg(th.updated_at ?? th.created_at) ?? 0;
+        if (!prev || curAt >= prevAt) threadByTaskId.set(tid, th);
+      });
+    }
+
+    const extractLatestNoteFromTask = t => {
+      if (!t || typeof t !== 'object') return { text: '', at: null };
+      const pickEntry = raw => {
+        if (!raw) return { text: '', at: null };
+        if (typeof raw === 'string') return { text: raw.replace(/\s+/g, ' ').trim(), at: null };
+        if (typeof raw === 'object') {
+          const text = String(raw.body ?? raw.text ?? raw.content ?? raw.message ?? raw.note ?? raw.summary ?? raw.title ?? '').replace(/\s+/g, ' ').trim();
+          const at = hmFiniteNonNeg(raw.at ?? raw.updated_at ?? raw.created_at ?? raw.ts);
+          return { text, at: at !== null && at > 0 ? at : null };
+        }
+        return { text: '', at: null };
+      };
+      const directFields = [
+        t.latest_worklog, t.last_worklog, t.latest_note, t.last_note,
+        t.progress_note, t.latest_comment, t.last_comment, t.last_message,
+        t.status_note, t.checkpoint_note,
+      ];
+      for (const f of directFields) {
+        const parsed = pickEntry(f);
+        if (parsed.text) return { text: parsed.text, at: parsed.at || hmFiniteNonNeg(t.updated_at ?? t.last_heartbeat) || null };
+      }
+      const listFields = [t.worklogs, t.comments, t.recent_comments];
+      for (const arr of listFields) {
+        if (!Array.isArray(arr) || !arr.length) continue;
+        for (let i = arr.length - 1; i >= 0; i--) {
+          const parsed = pickEntry(arr[i]);
+          if (parsed.text) return { text: parsed.text, at: parsed.at || hmFiniteNonNeg(t.updated_at) || null };
+        }
+      }
+      const tid = String(t.task_id || '').trim();
+      const linkedThread = tid ? threadByTaskId.get(tid) : null;
+      if (linkedThread) {
+        const tParsed = pickEntry(
+          linkedThread.last_comment_body || linkedThread.latest_comment || linkedThread.last_message || linkedThread.summary
+        );
+        if (tParsed.text) {
+          return { text: tParsed.text, at: tParsed.at || hmFiniteNonNeg(linkedThread.updated_at ?? linkedThread.created_at) || null };
+        }
+      }
+      const reason = String(t.blocked_reason || t.no_progress_reason || t.stuck_reason || '').replace(/\s+/g, ' ').trim();
+      if (reason) return { text: reason, at: hmFiniteNonNeg(t.updated_at ?? t.last_heartbeat) || null };
+      return { text: '', at: null };
+    };
+
     const pickBestWork = taskList => {
-      if (!taskList || !taskList.length) return { text: '대기 중', topTitle: '', count: 0, taskId: null, taskIds: [], topStatus: '' };
+      if (!taskList || !taskList.length) {
+        return { text: '대기 중', topTitle: '', count: 0, taskId: null, taskIds: [], topStatus: '', lastNote: '아직 남긴 말이 없어요', hasLastNote: false, lastNoteAt: null, lastNoteElapsed: '', lastNoteExactTitle: '' };
+      }
       const activePool = taskList.filter(t => !hmTaskDone(t.status));
-      if (!activePool.length) return { text: '대기 중', topTitle: '', count: 0, taskId: null, taskIds: [], topStatus: '' };
+      if (!activePool.length) {
+        return { text: '대기 중', topTitle: '', count: 0, taskId: null, taskIds: [], topStatus: '', lastNote: '아직 남긴 말이 없어요', hasLastNote: false, lastNoteAt: null, lastNoteElapsed: '', lastNoteExactTitle: '' };
+      }
       activePool.sort((a, b) => {
         const ra = HOME_WORK_STATUS_RANK[String(a.status || '').trim().toLowerCase()] ?? 9;
         const rb = HOME_WORK_STATUS_RANK[String(b.status || '').trim().toLowerCase()] ?? 9;
@@ -1223,13 +1328,21 @@
       });
       const top = activePool[0];
       const title = hmCleanTitle(top.title, top.task_id || '할일');
+      const noteInfo = extractLatestNoteFromTask(top);
+      const hasLastNote = Boolean(noteInfo.text);
+      const lastNoteAt = noteInfo.at || null;
       return {
-        text: activePool.length > 1 ? `${title} +${activePool.length - 1}` : title,
+        text: activePool.length > 1 ? `${title} 그 밖에 ${activePool.length - 1}개` : title,
         topTitle: title,
         count: activePool.length,
         taskId: String(top.task_id || '') || null,
         taskIds: activePool.map(t => String(t.task_id || '')).filter(Boolean),
         topStatus: String(top.status || '').trim().toLowerCase(),
+        lastNote: hasLastNote ? noteInfo.text : '아직 남긴 말이 없어요',
+        hasLastNote,
+        lastNoteAt,
+        lastNoteElapsed: lastNoteAt ? hmFormatElapsedKo(Math.max(0, nowMs - lastNoteAt), 'ms') : '',
+        lastNoteExactTitle: lastNoteAt ? hmFormatExactDateTime(lastNoteAt) : '',
       };
     };
 
@@ -1313,6 +1426,8 @@
           const annotatedTasks = mTasks.map(t => ({ ...t, _stuck: effectiveTaskStuck(t) }));
           const work = pickBestWork(mTasks);
           const st = deriveParticipantStatus({ kind: 'agent', presence: pres }, annotatedTasks);
+          const devLastSeenMs = hmFiniteNonNeg(d && d.last_seen_at);
+          const showComputer = Boolean(compLabel && compLabel.trim().toLowerCase() !== dispName.trim().toLowerCase());
 
           participants.push({
             key: `agent:${key}`,
@@ -1321,14 +1436,21 @@
             kind: 'agent',
             name: dispName,
             computer: compLabel,
+            showComputer,
             currentWork: work.text,
             currentTaskTitle: work.topTitle,
             currentTaskId: work.taskId,
             assignedTaskIds: work.taskIds,
             activeCount: work.count,
+            lastNote: work.lastNote,
+            hasLastNote: work.hasLastNote,
+            lastNoteAt: work.lastNoteAt,
+            lastNoteElapsed: work.lastNoteElapsed,
+            lastNoteExactTitle: work.lastNoteExactTitle,
             statusLabel: st.statusLabel,
             statusTone: st.statusTone,
             lastSignal: sigLabel,
+            lastSignalTitle: devLastSeenMs ? hmFormatExactDateTime(devLastSeenMs) : '',
             presence: pres,
           });
         });
@@ -1363,6 +1485,9 @@
       const hTasks = Array.from(hTaskMap.values());
       const work = pickBestWork(hTasks);
       const st = deriveParticipantStatus({ kind: 'human', presence: 'human' }, hTasks);
+      const hCompLabel = invitedByText || (pid === 'owner' ? '직접 참여' : '초대된 팀원');
+      const showComputer = Boolean(hCompLabel && hCompLabel.trim().toLowerCase() !== name.trim().toLowerCase());
+      const hSig = work.lastNoteElapsed ? (work.lastNoteElapsed === '방금' ? '방금' : `${work.lastNoteElapsed} 전`) : '사람 담당';
 
       participants.push({
         key: `human:${key}`,
@@ -1370,15 +1495,22 @@
         hostId: '',
         kind: 'human',
         name,
-        computer: invitedByText || (pid === 'owner' ? '직접 참여' : '초대된 팀원'),
+        computer: hCompLabel,
+        showComputer,
         currentWork: work.text,
         currentTaskTitle: work.topTitle,
         currentTaskId: work.taskId,
         assignedTaskIds: work.taskIds,
         activeCount: work.count,
+        lastNote: work.lastNote,
+        hasLastNote: work.hasLastNote,
+        lastNoteAt: work.lastNoteAt,
+        lastNoteElapsed: work.lastNoteElapsed,
+        lastNoteExactTitle: work.lastNoteExactTitle,
         statusLabel: st.statusLabel,
         statusTone: st.statusTone,
-        lastSignal: '사람 담당',
+        lastSignal: hSig,
+        lastSignalTitle: work.lastNoteExactTitle || '',
         presence: 'human',
       });
     };
@@ -1891,10 +2023,11 @@
           });
         } else if (kind === 'no_progress') {
           const mins = hmFiniteNonNeg(meta.no_progress_minutes ?? it.no_progress_minutes ?? (linkedTask && linkedTask.no_progress_minutes));
-          const noProgText = (mins !== null)
-            ? `${Math.floor(mins)}분째 소식 없음`
+          const noProgElapsed = mins !== null ? hmFormatElapsedKo(Math.floor(mins), 'minutes') : '';
+          const noProgText = noProgElapsed
+            ? (noProgElapsed === '방금' ? '방금 소식 없음' : `${noProgElapsed}째 소식 없음`)
             : (linkedTask && hmTaskNoProgress(linkedTask) ? hmNoProgressReason(linkedTask) : '소식 없음');
-          const rawTitle = String(meta.task_title || (linkedTask && linkedTask.title) || it.title || '').replace(/^\d+분째\s*소식\s*없음\s*:\s*/, '').trim();
+          const rawTitle = String(meta.task_title || (linkedTask && linkedTask.title) || it.title || '').replace(/^\d+(?:분|시간|일)째\s*소식\s*없음\s*:\s*/, '').trim();
           pushItem({
             key: tid ? `task:${tid}` : `inbox:${it.id}`,
             category: 'no_progress',

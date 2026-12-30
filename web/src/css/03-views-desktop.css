@@ -1839,6 +1839,11 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 .task-card{position:relative;transition:border-color .12s,box-shadow .12s,opacity .12s}
 .task-card.is-checked{border-color:var(--cyan);background:var(--cyan-bg)}
 .task-card.dragging{opacity:.45}
+.task-card.is-done,.task-card.is-cancelled{opacity:.62}
+.task-card.is-done:hover,.task-card.is-cancelled:hover,
+.task-card.is-done:focus-within,.task-card.is-cancelled:focus-within{opacity:.9}
+.task-card.is-done.selected,.task-card.is-cancelled.selected{opacity:1}
+.task-card.is-cancelled .tc-title{text-decoration:line-through;color:var(--soft)}
 .task-card.compact-card .lease-bar,.task-card.compact-card .tc-lease-wrap{display:none}
 .task-card.compact-card{padding:7px 9px}
 .tc-chk{

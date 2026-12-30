@@ -1345,12 +1345,12 @@
   }
 
   function renderPortfolioView(el) {
-    if (!state.projects.length && !state.overview) {
-      el.innerHTML = `
-        <div class="toolbar"><div class="toolbar-left"><h2 class="sec-title">전체 프로젝트 현황</h2></div></div>
-        <div class="grid-4" aria-busy="true" aria-label="포트폴리오 불러오는 중">
-          ${[1, 2, 3, 4].map(() => `<div class="pf-skel"><div class="pf-skel-bar" style="width:45%"></div><div class="pf-skel-bar" style="width:78%;height:16px"></div><div class="pf-skel-bar" style="width:100%;height:34px;margin-top:auto"></div></div>`).join('')}
-        </div>`;
+    if (state.overview && !state.initialDataLoaded) {
+      markInitialDataLoaded();
+    }
+    if (!state.initialDataLoaded && !state.overview && !state.projects.length) {
+      el.innerHTML = renderInitialSkeletonHtml({ label: '홈 화면 자료를 불러오는 중', cards: 4 });
+      scheduleSkeletonSlowHint(el);
       return;
     }
 
@@ -1597,8 +1597,8 @@
             ${titleBtn}
           </div>
           <div class="hm-ms-due tabular-nums">
-            <span>${esc(ms.dueLabel)}</span>
-            ${ms.dDayLabel ? `<span class="hm-ms-dday tone-${esc(hmMsTone(ms.health))}">${esc(ms.dDayLabel)}</span>` : ''}
+            <span${ms.dueExactTitle ? ` title="${esc(ms.dueExactTitle)}"` : ''}>${esc(ms.dueLabel)}</span>
+            ${ms.dDayLabel ? `<span class="hm-ms-dday tone-${esc(hmMsTone(ms.health))}"${ms.dueExactTitle ? ` title="${esc(ms.dueExactTitle)}"` : ''}>${esc(ms.dDayLabel)}</span>` : ''}
             ${rightMeta}
           </div>
         </div>
@@ -1735,9 +1735,10 @@
               <tr>
                 <th>이름</th>
                 <th>컴퓨터 / 초대</th>
-                <th>하는 일</th>
+                <th>하는 일 · 마지막 말</th>
                 <th>상태</th>
                 <th class="num">마지막 신호</th>
+                <th class="num">동작</th>
               </tr>
             </thead>
             <tbody>
@@ -1745,28 +1746,45 @@
                 const personRefId = p.refId || p.name;
                 const devRefId = p.hostId || '';
                 const nameCell = refHtml({ kind: 'person', id: personRefId, label: p.name, cls: 'hm-person-name pt-ref-title' });
-                const compCell = devRefId
-                  ? refHtml({ kind: 'device', id: devRefId, label: p.computer, cls: 'hm-person-comp pt-ref-link' })
-                  : `<span class="hm-person-comp" data-noref="no-device">${esc(p.computer)}</span>`;
+                const showComp = p.showComputer !== undefined
+                  ? Boolean(p.showComputer)
+                  : Boolean(p.computer && String(p.computer).trim().toLowerCase() !== String(p.name || '').trim().toLowerCase());
+                const compCell = !showComp
+                  ? ''
+                  : (devRefId
+                    ? refHtml({ kind: 'device', id: devRefId, label: p.computer, cls: 'hm-person-comp pt-ref-link' })
+                    : `<span class="hm-person-comp" data-noref="no-device">${esc(p.computer)}</span>`);
                 const moreAssigneeFilter = p.kind === 'human'
                   ? `human:${personRefId}`
                   : (p.hostId ? `agent:${personRefId}` : personRefId);
+                const noteText = String(p.lastNote || '').trim() || '아직 남긴 말이 없어요';
+                const noteTrunc = noteText.length > 96 ? `${noteText.slice(0, 95)}…` : noteText;
+                const noteTip = p.lastNoteExactTitle ? `${noteText} (${p.lastNoteExactTitle})` : noteText;
+                const noteHtml = `<div class="hm-person-note${p.hasLastNote ? '' : ' is-empty'}" title="${esc(noteTip)}">${esc(noteTrunc)}</div>`;
                 const workCell = p.currentTaskId
-                  ? `${refHtml({ kind: 'task', id: p.currentTaskId, label: p.currentTaskTitle || p.currentWork, cls: 'hm-work-link' })}${p.activeCount > 1 ? ` ${countHtml({ kind: 'task', filter: { assignee: moreAssigneeFilter }, count: p.activeCount, label: `+${p.activeCount - 1}`, cls: 'hm-work-more' })}` : ''}`
-                  : `<span class="muted" data-noref="idle">${esc(p.currentWork)}</span>`;
+                  ? `${refHtml({ kind: 'task', id: p.currentTaskId, label: p.currentTaskTitle || p.currentWork, cls: 'hm-work-link' })}${p.activeCount > 1 ? ` ${countHtml({ kind: 'task', filter: { assignee: moreAssigneeFilter }, count: p.activeCount, label: `그 밖에 ${p.activeCount - 1}개`, cls: 'hm-work-more tabular-nums' })}` : ''}${noteHtml}`
+                  : `<span class="muted" data-noref="idle">${esc(p.currentWork)}</span>${noteHtml}`;
                 const statusCell = refHtml({ kind: 'person', id: personRefId, label: p.statusLabel, cls: `hm-kind-pill sm tone-${p.statusTone}` });
+                const sigTitleAttr = p.lastSignalTitle ? ` title="${esc(p.lastSignalTitle)}"` : '';
                 const sigCell = devRefId
-                  ? refHtml({ kind: 'device', id: devRefId, label: p.lastSignal, cls: 'hm-person-sig tabular-nums pt-ref-link' })
-                  : `<span class="hm-person-sig tabular-nums" data-noref="human">${esc(p.lastSignal)}</span>`;
+                  ? `<span${sigTitleAttr}>${refHtml({ kind: 'device', id: devRefId, label: p.lastSignal, cls: 'hm-person-sig tabular-nums pt-ref-link' })}</span>`
+                  : `<span class="hm-person-sig tabular-nums" data-noref="human"${sigTitleAttr}>${esc(p.lastSignal)}</span>`;
+                const actBtnLabel = (p.statusLabel === '신호 없음' || p.statusLabel === '막힘') ? '확인하기' : (p.currentTaskId ? '보기' : '자세히');
+                const actBtnHtml = p.currentTaskId
+                  ? refHtml({ kind: 'task', id: p.currentTaskId, label: actBtnLabel, cls: 'btn xs ghost hm-person-act', title: `${p.name} · ${p.currentTaskTitle || '할일'} ${actBtnLabel}` })
+                  : (devRefId
+                    ? refHtml({ kind: 'device', id: devRefId, label: actBtnLabel, cls: 'btn xs ghost hm-person-act', title: `${p.name} 장치 ${actBtnLabel}` })
+                    : refHtml({ kind: 'person', id: personRefId, label: actBtnLabel, cls: 'btn xs ghost hm-person-act', title: `${p.name} ${actBtnLabel}` }));
                 return `<tr class="hm-person-row" data-hm-person-kind="${esc(p.kind)}">
                   <td data-label="이름">
                     ${nameCell}
                     ${p.kind === 'human' ? '<span class="hm-person-tag" data-noref="role-tag">사람</span>' : ''}
                   </td>
-                  <td data-label="컴퓨터 / 초대">${compCell}</td>
-                  <td data-label="하는 일" class="hm-person-work">${workCell}</td>
+                  <td data-label="컴퓨터 / 초대"${showComp ? '' : ' class="hm-person-comp-empty"'}>${compCell}</td>
+                  <td data-label="하는 일 · 마지막 말" class="hm-person-work">${workCell}</td>
                   <td data-label="상태">${statusCell}</td>
                   <td data-label="마지막 신호" class="num">${sigCell}</td>
+                  <td data-label="동작" class="num">${actBtnHtml}</td>
                 </tr>`;
               }).join('')}
             </tbody>
@@ -1784,7 +1802,7 @@
           <div class="hm-unassigned-left">
             <span class="hm-unassigned-lbl">맡은 쪽 없는 할일</span>
             ${countHtml({ kind: 'task', filter: hmUnassignedFilter, count: hmUnassignedCnt, label: `${hmUnassignedCnt}개`, cls: 'hm-unassigned-cnt tabular-nums' })}
-            ${hmUnassignedCnt > 0 ? `<div class="hm-unassigned-chips">${hmUnassignedList.slice(0, 3).map(t => refHtml({ kind: 'task', id: t.taskId, label: t.title, cls: 'hm-unassigned-chip' })).join('')}${hmUnassignedCnt > 3 ? countHtml({ kind: 'task', filter: hmUnassignedFilter, count: hmUnassignedCnt, label: `+${hmUnassignedCnt - 3}`, cls: 'hm-unassigned-more tabular-nums' }) : ''}</div>` : `<span class="hm-unassigned-none" data-noref="empty">바로 시작할 수 있는 미배정 할일이 없어요</span>`}
+            ${hmUnassignedCnt > 0 ? `<div class="hm-unassigned-chips">${hmUnassignedList.slice(0, 3).map(t => refHtml({ kind: 'task', id: t.taskId, label: t.title, cls: 'hm-unassigned-chip' })).join('')}${hmUnassignedCnt > 3 ? countHtml({ kind: 'task', filter: hmUnassignedFilter, count: hmUnassignedCnt, label: `그 밖에 ${hmUnassignedCnt - 3}개`, cls: 'hm-unassigned-more tabular-nums' }) : ''}</div>` : `<span class="hm-unassigned-none" data-noref="empty">바로 시작할 수 있는 미배정 할일이 없어요</span>`}
           </div>
           ${hmUnassignedCnt > 0 ? `<button type="button" class="btn xs ghost" data-list="task" data-filter="${esc(encodeRefFilter(hmUnassignedFilter))}">할일 배정 →</button>` : ''}
         </div>`
