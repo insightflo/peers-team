@@ -648,6 +648,30 @@ fn enrich_me_task_timeline(payload: &mut Value, names: &ActorNameLookup) {
     }
 }
 
+fn attach_return_feedback(conn: &Connection, task: &mut Value, names: &ActorNameLookup) {
+    let Some(task_id) = task
+        .get("task_id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return;
+    };
+    if task.get("status").and_then(Value::as_str) != Some("running") {
+        return;
+    }
+    if let Ok(Some(mut rf)) = db::latest_member_return_feedback(conn, &task_id) {
+        if let Some(obj) = rf.as_object_mut() {
+            if let Some(by_raw) = obj.get("by").and_then(Value::as_str).map(str::to_string) {
+                let display = names.resolve_any(&by_raw).unwrap_or(&by_raw).to_string();
+                obj.insert("by".into(), Value::String(display));
+            }
+        }
+        if let Some(tobj) = task.as_object_mut() {
+            tobj.insert("return_feedback".into(), rf);
+        }
+    }
+}
+
 fn attach_project_name(task: &mut Value, names: &HashMap<String, String>) {
     let Some(obj) = task.as_object_mut() else {
         return;
@@ -803,6 +827,7 @@ pub(super) fn handle_me_route(
                     let mut masked = mcp::member::mask_hidden_deps(&conn, &allowed, &person_id, t);
                     attach_project_name(&mut masked, &project_names);
                     attach_assignee_name(&mut masked, &actor_names, None);
+                    attach_return_feedback(&conn, &mut masked, &actor_names);
                     masked
                 })
                 .collect();
@@ -857,6 +882,7 @@ pub(super) fn handle_me_route(
             let actor_names = ActorNameLookup::load(&conn);
             if let Some(task_obj) = payload.get_mut("task") {
                 attach_project_name(task_obj, &project_names);
+                attach_return_feedback(&conn, task_obj, &actor_names);
             }
             enrich_me_task_timeline(&mut payload, &actor_names);
             with_me_headers(HttpResponse::json(200, payload))
@@ -1621,6 +1647,14 @@ pub(super) fn handle_people_route(
                 Ok(b) => b,
                 Err(resp) => return Some(resp),
             };
+            let idem_key = match extract_idempotency_key(req, &body) {
+                Ok(k) => k,
+                Err(resp) => return Some(resp),
+            };
+            let req_hash = idem_key
+                .as_ref()
+                .map(|_| db::canonical_request_hash(&body));
+            let scope = idempotency_scope("POST /api/people/invite", access);
             let override_url = match parse_optional_public_url_override(&body) {
                 Ok(u) => u,
                 Err(resp) => return Some(resp),
@@ -1633,12 +1667,36 @@ pub(super) fn handle_people_route(
             let project_ids = string_vec_field(&body, "project_ids");
             let res = {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-                db::create_person_and_invite(&conn, display_name, &project_ids, None)
+                if let (Some(k), Some(h)) = (idem_key.as_deref(), req_hash.as_deref()) {
+                    match check_idempotency(&conn, &scope, k, h) {
+                        Ok(Some(resp)) => return Some(resp),
+                        Err(resp) => return Some(resp),
+                        Ok(None) => {}
+                    }
+                }
+                let mut val = match db::create_person_and_invite(&conn, display_name, &project_ids, None) {
+                    Ok(v) => v,
+                    Err(e) => return Some(db_err_response(e)),
+                };
+                let code = val["code"].as_str().unwrap_or("").to_string();
+                attach_invite_url_fields(&mut val, &invite_base, &code);
+                if let (Some(k), Some(h)) = (idem_key.as_deref(), req_hash.as_deref()) {
+                    // Security: never store raw plaintext invite code or join_url.
+                    let mut sanitized = val.clone();
+                    if let Some(obj) = sanitized.as_object_mut() {
+                        obj.remove("code");
+                        obj.remove("join_url");
+                        obj.insert("idempotent".into(), Value::Bool(true));
+                        obj.insert("code_already_issued".into(), Value::Bool(true));
+                    }
+                    if let Err(e) = save_idempotency(&conn, &scope, k, h, 201, &sanitized) {
+                        return Some(db_err_response(e));
+                    }
+                }
+                Ok::<Value, DbError>(val)
             };
             Some(match res {
-                Ok(mut val) => {
-                    let code = val["code"].as_str().unwrap_or("").to_string();
-                    attach_invite_url_fields(&mut val, &invite_base, &code);
+                Ok(val) => {
                     state.publish("person_invited", Some(json!({"person_id": val["person_id"]})));
                     HttpResponse::json(201, val)
                 }
