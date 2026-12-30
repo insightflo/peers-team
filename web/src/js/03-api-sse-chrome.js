@@ -103,93 +103,339 @@
   }
 
   // =========================================================
-  // 데이터 로드 & 글로벌 상태 동기화
+  // 데이터 로드 & 글로벌 상태 동기화 ([9-05] 부분 실패 복원력)
   // =========================================================
-  async function refreshAll() {
-    try {
-      const tzOffsetMin = -new Date().getTimezoneOffset();
-      const [projRes, ovRes, areaRes, infRes, thrRes, devRes, taskRes, inboxRes, msRes, flowRes, pplRes] = await Promise.all([
-        api(`/api/projects${qs({ include_archived: state.includeArchived ? '1' : '0' })}`),
-        api(`/api/team/overview${qs({ project_id: state.projectId, milestone_id: state.milestoneId })}`),
-        api(`/api/areas${qs({ project_id: state.projectId })}`),
-        api(`/api/inflight${qs({ project_id: state.projectId })}`),
-        api(`/api/threads${qs({ project_id: state.projectId })}`),
-        api(`/api/devices${qs({ project_id: state.projectId })}`),
-        api(`/api/tasks${qs({ project_id: state.projectId, milestone_id: state.milestoneId })}`),
-        api(`/api/inbox${qs({ project_id: state.projectId })}`),
-        api(`/api/milestones${qs({ project_id: state.projectId })}`).catch(() => null),
-        api(`/api/team/flow${qs({ project_id: state.projectId, days: 14, tz_offset_min: tzOffsetMin })}`).catch(() => null),
-        api(`/api/people`).catch(() => null)
-      ]);
+  const REFRESH_SECTION_SPECS = [
+    { key: 'projects',   label: '프로젝트',    core: true  },
+    { key: 'overview',   label: '홈 요약',     core: true  },
+    { key: 'areas',      label: '영역·브랜치', core: true  },
+    { key: 'inflight',   label: 'PR·배포',     core: true  },
+    { key: 'threads',    label: '결정',        core: true  },
+    { key: 'devices',    label: '팀·장치',     core: true  },
+    { key: 'tasks',      label: '할일',        core: true  },
+    { key: 'inbox',      label: '확인할 일',   core: true  },
+    { key: 'milestones', label: '목표',        core: false },
+    { key: 'flow',       label: '작업 흐름',   core: false },
+    { key: 'people',     label: '참여자',      core: false }
+  ];
 
-      state.projects = projRes.projects || [];
-      state.overview = ovRes || null;
-      state.flow = (flowRes && typeof flowRes === 'object' && Array.isArray(flowRes.days)) ? flowRes : null;
-      state.areas = areaRes.areas || [];
-      state.inflight = infRes || null;
-      state.threads = thrRes.threads || [];
-      state.devices = devRes.devices || [];
-      state.projectParticipants = Array.isArray(devRes.project_participants) ? devRes.project_participants : [];
-      state.tasks = taskRes.tasks || [];
-      state.inbox = inboxRes.items || [];
-      state.milestones = (msRes && Array.isArray(msRes.milestones)) ? msRes.milestones : [];
-      if (pplRes && typeof pplRes === 'object') {
-        state.people = Array.isArray(pplRes.people) ? pplRes.people : [];
-        state.peopleSignInEnabled = Boolean(pplRes.sign_in_enabled);
-        state.peoplePublicUrl = String(pplRes.public_url || '');
-        state.peoplePublicUrlConfigured = Boolean(pplRes.public_url_configured);
-        state.peopleIsLoopbackUrl = Boolean(pplRes.is_loopback_url);
-        state.peopleUrlWarning = String(pplRes.warning || '');
-      }
-      if (typeof markInitialDataLoaded === 'function') markInitialDataLoaded();
-      if (!state.healthSnap) fetchHealthSnap(false).catch(() => {});
-      if (typeof state._onDevicesUpdated === 'function') {
-        try { state._onDevicesUpdated(state.devices); } catch {}
-      }
-
-      updateTopChrome();
-      renderSidebarTree();
-      await loadActiveViewData();
-      if (state.inspMode === 'feed') {
-        renderFeedInspector();
-      } else if (!state.selected && !state._pendingRef && !isMobileViewport() && state.desktopInspOpen) {
-        setDesktopInspOpen(false);
-      }
-      renderMainView();
-    } catch (err) {
-      if (err && err.status === 401 && state.auth && state.auth.auth_mode !== 'none') {
-        return;
-      }
-      setApiOffline(err);
+  function buildSectionUrl(key, tzOffsetMin = -new Date().getTimezoneOffset()) {
+    const pid = state.projectId;
+    const mid = state.milestoneId;
+    switch (key) {
+      case 'projects':   return `/api/projects${qs({ include_archived: state.includeArchived ? '1' : '0' })}`;
+      case 'overview':   return `/api/team/overview${qs({ project_id: pid, milestone_id: mid })}`;
+      case 'areas':      return `/api/areas${qs({ project_id: pid })}`;
+      case 'inflight':   return `/api/inflight${qs({ project_id: pid })}`;
+      case 'threads':    return `/api/threads${qs({ project_id: pid })}`;
+      case 'devices':    return `/api/devices${qs({ project_id: pid })}`;
+      case 'tasks':      return `/api/tasks${qs({ project_id: pid, milestone_id: mid })}`;
+      case 'inbox':      return `/api/inbox${qs({ project_id: pid })}`;
+      case 'milestones': return `/api/milestones${qs({ project_id: pid })}`;
+      case 'flow':       return `/api/team/flow${qs({ project_id: pid, days: 14, tz_offset_min: tzOffsetMin })}`;
+      case 'people':     return `/api/people`;
+      case 'wbs':        return `/api/wbs${qs({ project_id: pid })}`;
+      default:           return '';
     }
   }
 
-  async function loadActiveViewData() {
-    const pid = state.projectId;
-    const mid = state.milestoneId;
+  function applySectionData(key, res) {
+    switch (key) {
+      case 'projects':
+        state.projects = (res && Array.isArray(res.projects)) ? res.projects : [];
+        break;
+      case 'overview':
+        state.overview = res || null;
+        break;
+      case 'flow':
+        state.flow = (res && typeof res === 'object' && Array.isArray(res.days)) ? res : null;
+        break;
+      case 'areas':
+        state.areas = (res && Array.isArray(res.areas)) ? res.areas : [];
+        break;
+      case 'inflight':
+        state.inflight = res || null;
+        break;
+      case 'threads':
+        state.threads = (res && Array.isArray(res.threads)) ? res.threads : [];
+        break;
+      case 'devices':
+        state.devices = (res && Array.isArray(res.devices)) ? res.devices : [];
+        state.projectParticipants = (res && Array.isArray(res.project_participants)) ? res.project_participants : [];
+        break;
+      case 'tasks':
+        state.tasks = (res && Array.isArray(res.tasks)) ? res.tasks : [];
+        break;
+      case 'inbox':
+        state.inbox = (res && Array.isArray(res.items)) ? res.items : [];
+        break;
+      case 'milestones':
+        state.milestones = (res && Array.isArray(res.milestones)) ? res.milestones : [];
+        break;
+      case 'people':
+        if (res && typeof res === 'object') {
+          state.people = Array.isArray(res.people) ? res.people : [];
+          state.peopleSignInEnabled = Boolean(res.sign_in_enabled);
+          state.peoplePublicUrl = String(res.public_url || '');
+          state.peoplePublicUrlConfigured = Boolean(res.public_url_configured);
+          state.peopleIsLoopbackUrl = Boolean(res.is_loopback_url);
+          state.peopleUrlWarning = String(res.warning || '');
+        }
+        break;
+      case 'wbs':
+        state.wbs = res || null;
+        break;
+      default:
+        break;
+    }
+  }
+
+  function recordSectionFailure(spec, err, nowMs = Date.now()) {
+    if (err && err.status === 401 && state.auth && state.auth.auth_mode !== 'none') {
+      return 'auth_expired';
+    }
+    // TEAM-03: /api/people 는 owner 전용 403일 수 있으므로 오류 배너로 띄우지 않음
+    if (spec.key === 'people' && err && err.status === 403) {
+      return 'ignored';
+    }
+    if (!state.failedSections || typeof state.failedSections !== 'object') state.failedSections = {};
+    const lastOk = (state.sectionLastSuccessAt && state.sectionLastSuccessAt[spec.key]) || 0;
+    state.failedSections[spec.key] = {
+      key: spec.key,
+      label: spec.label,
+      core: Boolean(spec.core),
+      error: err,
+      message: (typeof humanErrorKo === 'function') ? humanErrorKo(err) : String(err?.message || err || ''),
+      lastSuccessAt: lastOk,
+      at: nowMs
+    };
+    return 'failed';
+  }
+
+  function clearSectionFailure(key, nowMs = Date.now()) {
+    if (state.failedSections && typeof state.failedSections === 'object') {
+      delete state.failedSections[key];
+    }
+    if (!state.sectionLastSuccessAt || typeof state.sectionLastSuccessAt !== 'object') {
+      state.sectionLastSuccessAt = {};
+    }
+    state.sectionLastSuccessAt[key] = nowMs;
+  }
+
+  function _clearPartialBannerStyles(ob) {
+    if (!ob) return;
+    ob.style.background = '';
+    ob.style.borderBottomColor = '';
+    ob.style.color = '';
+  }
+
+  function renderPartialFailureBanner() {
+    const ob = document.getElementById('offlineBanner');
+    if (state._apiOffline) return;
+    const failedMap = state.failedSections && typeof state.failedSections === 'object' ? state.failedSections : {};
+    const entries = Object.values(failedMap);
+    const dot = document.getElementById('topApiDot');
+    const txt = document.getElementById('topApiTxt');
+    const chip = document.getElementById('topApiChip');
+    if (!entries.length) {
+      if (ob) {
+        ob.hidden = true;
+        _clearPartialBannerStyles(ob);
+      }
+      if (dot) dot.className = 'dot ok';
+      if (txt) txt.textContent = state.sseConnected ? 'API · SSE 실시간' : 'API 연결됨';
+      if (chip) {
+        chip.classList.add('is-quiet-ok');
+        chip.removeAttribute('title');
+      }
+      return;
+    }
+
+    entries.sort((a, b) => Number(Boolean(b.core)) - Number(Boolean(a.core)));
+    const shown = entries.slice(0, 3);
+    const restCount = entries.length - shown.length;
+    const namesTxt = restCount > 0
+      ? `${shown.slice(0, 2).map(x => x.label).join(', ')} 외 ${entries.length - 2}개`
+      : shown.map(x => x.label).join(', ');
+    const lastLabel = restCount > 0 ? `${entries.length - 2}개` : shown[shown.length - 1].label;
+    const particle = (restCount > 0 || typeof eulReulKo !== 'function') ? '를' : eulReulKo(lastLabel);
+    const oldestOk = entries.reduce((min, x) => {
+      const t = Number(x.lastSuccessAt || 0);
+      if (t <= 0) return min;
+      return min === 0 ? t : Math.min(min, t);
+    }, 0);
+    let elapsedTxt = '';
+    if (oldestOk > 0 && typeof formatElapsedKo === 'function') {
+      const el = formatElapsedKo(Math.max(0, Date.now() - oldestOk), 'ms');
+      if (el) elapsedTxt = el === '방금' ? '방금 자료 표시 중' : `${el} 전 자료 표시 중`;
+    }
+    const firstMsg = entries[0]?.message || '';
+
+    if (dot) dot.className = 'dot warn';
+    if (txt) txt.textContent = '일부 자료 지연';
+    if (chip) {
+      chip.classList.remove('is-quiet-ok');
+      chip.title = `${namesTxt}${particle} 못 불러왔어요`;
+    }
+    if (!ob) return;
+    if (state._partialBannerDismissed) {
+      ob.hidden = true;
+      return;
+    }
+    ob.hidden = false;
+    ob.style.background = 'var(--amber-bg)';
+    ob.style.borderBottomColor = 'var(--amber-bd)';
+    ob.style.color = 'var(--text)';
+    ob.innerHTML = `
+      <span class="pt-partial-msg" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0">
+        <span aria-hidden="true">⚠</span>
+        <span><b>${esc(namesTxt)}${esc(particle)} 못 불러왔어요</b>${elapsedTxt ? ` · <span class="tabular-nums">${esc(elapsedTxt)}</span>` : ''}${firstMsg ? ` <span class="muted" style="font-size:11.5px">· ${esc(firstMsg)}</span>` : ''}</span>
+      </span>
+      <span style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+        <button class="btn xs" type="button" data-partial-retry aria-label="못 불러온 자료 다시 불러오기">다시</button>
+        <button class="btn xs ghost" type="button" data-partial-dismiss aria-label="알림 닫기">×</button>
+      </span>`;
+    ob.querySelector('[data-partial-retry]')?.addEventListener('click', () => retryFailedSections());
+    ob.querySelector('[data-partial-dismiss]')?.addEventListener('click', () => {
+      state._partialBannerDismissed = true;
+      ob.hidden = true;
+    });
+  }
+
+  async function retryFailedSections() {
+    const failedKeys = Object.keys(state.failedSections || {});
+    if (!failedKeys.length) {
+      await refreshAll();
+      return;
+    }
+    state._partialBannerDismissed = false;
+    const tzOffsetMin = -new Date().getTimezoneOffset();
+    const nowMs = Date.now();
+    const specsByKey = Object.fromEntries(REFRESH_SECTION_SPECS.map(s => [s.key, s]));
+    specsByKey.wbs = { key: 'wbs', label: '목표·일정', core: true };
+    const settled = await Promise.allSettled(failedKeys.map(k => api(buildSectionUrl(k, tzOffsetMin))));
+    let authExpired = false;
+    settled.forEach((r, idx) => {
+      const key = failedKeys[idx];
+      const spec = specsByKey[key] || { key, label: key, core: false };
+      if (r.status === 'fulfilled') {
+        applySectionData(key, r.value);
+        clearSectionFailure(key, nowMs);
+        if (key === 'devices' && typeof state._onDevicesUpdated === 'function') {
+          try { state._onDevicesUpdated(state.devices); } catch {}
+        }
+      } else if (recordSectionFailure(spec, r.reason, nowMs) === 'auth_expired') {
+        authExpired = true;
+      }
+    });
+    if (authExpired) return;
+    if (Object.keys(state.failedSections || {}).length === 0) {
+      state._apiOffline = false;
+      toast('못 불러온 자료를 모두 가져왔어요.', 'ok');
+    }
+    updateTopChrome();
+    renderSidebarTree();
+    renderMainView();
+  }
+
+  async function refreshAll() {
+    const tzOffsetMin = -new Date().getTimezoneOffset();
+    const nowMs = Date.now();
+    const prevLastOk = state.lastApiSuccessAt;
+    const prevWbsFail = (state.failedSections && state.failedSections.wbs) ? state.failedSections.wbs : null;
+    const isNavigatorOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+    const settled = await Promise.allSettled(
+      REFRESH_SECTION_SPECS.map(spec => api(buildSectionUrl(spec.key, tzOffsetMin)))
+    );
+
+    let authExpired = false;
+    let coreSuccessCount = 0;
+    let firstCoreError = null;
+    const nextFailed = {};
+    if (prevWbsFail && state.tab === 'wbs') nextFailed.wbs = prevWbsFail;
+
+    settled.forEach((res, idx) => {
+      const spec = REFRESH_SECTION_SPECS[idx];
+      if (res.status === 'fulfilled') {
+        applySectionData(spec.key, res.value);
+        clearSectionFailure(spec.key, nowMs);
+        if (spec.core) coreSuccessCount += 1;
+      } else {
+        const err = res.reason;
+        if (spec.core && !firstCoreError) firstCoreError = err;
+        const outcome = recordSectionFailure(spec, err, nowMs);
+        if (outcome === 'auth_expired') authExpired = true;
+        else if (outcome === 'failed') nextFailed[spec.key] = state.failedSections[spec.key];
+      }
+    });
+
+    if (authExpired) return;
+    state.failedSections = nextFailed;
+    state._partialBannerDismissed = false;
+
+    // 초기 스켈레톤은 응답이 끝난 뒤 항상 해제한다 (전부 실패 시에도 이전 lastApiSuccessAt 보존)
+    if (typeof markInitialDataLoaded === 'function') markInitialDataLoaded(nowMs);
+    if (coreSuccessCount === 0) {
+      state.lastApiSuccessAt = prevLastOk > 0 ? prevLastOk : 0;
+    }
+
+    if (coreSuccessCount === 0 || (isNavigatorOffline && coreSuccessCount < 2)) {
+      setApiOffline(firstCoreError || new Error('인터넷이 끊겼어요'));
+      return;
+    }
+
+    state._apiOffline = false;
+    if (!state.healthSnap) fetchHealthSnap(false).catch(() => {});
+    if (typeof state._onDevicesUpdated === 'function') {
+      try { state._onDevicesUpdated(state.devices); } catch {}
+    }
+
+    updateTopChrome();
+    renderSidebarTree();
+    await loadActiveViewData({ fromRefreshAll: true });
+    if (state.inspMode === 'feed') {
+      renderFeedInspector();
+    } else if (!state.selected && !state._pendingRef && !isMobileViewport() && state.desktopInspOpen) {
+      setDesktopInspOpen(false);
+    }
+    renderPartialFailureBanner();
+    renderMainView();
+  }
+
+  async function loadActiveViewData(opts = {}) {
+    const fromRefreshAll = Boolean(opts && opts.fromRefreshAll);
+    const nowMs = Date.now();
+    const specsByKey = Object.fromEntries(REFRESH_SECTION_SPECS.map(s => [s.key, s]));
+    specsByKey.wbs = { key: 'wbs', label: '목표·일정', core: true };
+
+    const fetchKeys = async keys => {
+      if (!keys.length) return;
+      const settled = await Promise.allSettled(keys.map(k => api(buildSectionUrl(k))));
+      settled.forEach((res, idx) => {
+        const key = keys[idx];
+        const spec = specsByKey[key] || { key, label: key, core: false };
+        if (res.status === 'fulfilled') {
+          applySectionData(key, res.value);
+          clearSectionFailure(key, nowMs);
+        } else {
+          recordSectionFailure(spec, res.reason, nowMs);
+        }
+      });
+    };
+
     if (state.tab === 'wbs') {
-      state.wbs = await api(`/api/wbs${qs({ project_id: pid })}`);
-    } else if (state.tab === 'tasks') {
-      const r = await api(`/api/tasks${qs({ project_id: pid, milestone_id: mid })}`);
-      state.tasks = r.tasks || [];
-    } else if (state.tab === 'areas') {
-      const [ar, tr] = await Promise.all([
-        api(`/api/areas${qs({ project_id: pid })}`),
-        api(`/api/tasks${qs({ project_id: pid })}`)
-      ]);
-      state.areas = ar.areas || [];
-      state.tasks = tr.tasks || [];
-    } else if (state.tab === 'inflight') {
-      state.inflight = await api(`/api/inflight${qs({ project_id: pid })}`);
+      await fetchKeys(['wbs']);
+    } else if (state.tab === 'tasks' && !fromRefreshAll) {
+      await fetchKeys(['tasks']);
+    } else if (state.tab === 'areas' && !fromRefreshAll) {
+      await fetchKeys(['areas', 'tasks']);
+    } else if (state.tab === 'inflight' && !fromRefreshAll) {
+      await fetchKeys(['inflight']);
     } else if (state.tab === 'threads') {
-      const [tr, ib, tk] = await Promise.all([
-        api(`/api/threads${qs({ project_id: pid })}`),
-        api(`/api/inbox${qs({ project_id: pid })}`),
-        api(`/api/tasks${qs({ project_id: pid, milestone_id: mid })}`)
-      ]);
-      state.threads = tr.threads || [];
-      state.inbox = ib.items || [];
-      state.tasks = tk.tasks || [];
+      if (!fromRefreshAll) {
+        await fetchKeys(['threads', 'inbox', 'tasks']);
+      }
       const targetId = state.activeThreadId && state.threads.some(x => x.thread_id === state.activeThreadId)
         ? state.activeThreadId
         : (state.threads.find(t => t.status === 'needs_human' || t.status === 'open')?.thread_id || state.threads[0]?.thread_id || '');
@@ -197,24 +443,11 @@
         state.activeThreadId = targetId;
         await ensureThreadDetail(targetId, true);
       }
-    } else if (state.tab === 'devices') {
-      const [dv, tk, pplRes] = await Promise.all([
-        api(`/api/devices${qs({ project_id: pid })}`),
-        api(`/api/tasks${qs({ project_id: pid })}`),
-        // TEAM-03: 초대된 팀원 목록 (owner 전용일 수 있어 실패 시 뷰는 유지)
-        api(`/api/people`).catch(() => null)
-      ]);
-      state.devices = dv.devices || [];
-      state.projectParticipants = Array.isArray(dv.project_participants) ? dv.project_participants : [];
-      state.tasks = tk.tasks || [];
-      if (pplRes) {
-        state.people = Array.isArray(pplRes.people) ? pplRes.people : [];
-        state.peopleSignInEnabled = Boolean(pplRes.sign_in_enabled);
-        state.peoplePublicUrl = String(pplRes.public_url || '');
-        state.peoplePublicUrlConfigured = Boolean(pplRes.public_url_configured);
-        state.peopleIsLoopbackUrl = Boolean(pplRes.is_loopback_url);
-        state.peopleUrlWarning = String(pplRes.warning || '');
-      }
+    } else if (state.tab === 'devices' && !fromRefreshAll) {
+      await fetchKeys(['devices', 'tasks', 'people']);
+    }
+    if (!fromRefreshAll && !state._apiOffline) {
+      renderPartialFailureBanner();
     }
   }
 
@@ -239,40 +472,41 @@
   }
 
   function setApiOffline(errOrMsg) {
+    state._apiOffline = true;
     const info = (typeof describeHubDisconnectKo === 'function')
       ? describeHubDisconnectKo(errOrMsg)
-      : { title: '허브 컴퓨터가 응답하지 않아요', raw: String(errOrMsg?.message || errOrMsg || '') };
+      : { headline: '허브 컴퓨터가 응답하지 않아요', rawDetail: String(errOrMsg?.message || errOrMsg || '') };
+    const headline = info.headline || info.title || '허브 컴퓨터가 응답하지 않아요';
     document.getElementById('topApiChip')?.classList.remove('is-quiet-ok');
     document.getElementById('topApiDot').className = 'dot danger';
-    document.getElementById('topApiTxt').textContent = info.title;
+    document.getElementById('topApiTxt').textContent = headline;
     const bss = document.getElementById('bottomSseStatus');
-    if (bss) bss.innerHTML = `<span class="dot danger"></span> ${esc(info.title)}`;
+    if (bss) bss.innerHTML = `<span class="dot danger"></span> ${esc(headline)}`;
     const mobTxt = document.getElementById('mobMoreSseTxt');
-    if (mobTxt) mobTxt.textContent = info.title;
+    if (mobTxt) mobTxt.textContent = headline;
     const ob = document.getElementById('offlineBanner');
     if (ob) {
+      _clearPartialBannerStyles(ob);
       ob.hidden = false;
       if (typeof formatDisconnectBannerHtml === 'function') {
-        ob.innerHTML = formatDisconnectBannerHtml(errOrMsg);
-        ob.querySelector('#btnRetryOffline, [data-offline-retry]')?.addEventListener('click', () => refreshAll());
+        ob.innerHTML = `${formatDisconnectBannerHtml(errOrMsg)}<button class="btn xs danger" id="btnRetryApi" type="button" data-offline-retry aria-label="지금 다시 연결">↻ 다시</button>`;
+        ob.querySelector('#btnRetryApi, #btnRetryOffline, [data-offline-retry]')?.addEventListener('click', () => {
+          connectSse();
+          refreshAll();
+        });
       } else {
         const ot = document.getElementById('offlineTitle');
-        if (ot) ot.textContent = info.title;
+        if (ot) ot.textContent = headline;
         const em = document.getElementById('offlineErrMsg');
-        if (em) em.textContent = info.raw ? `(${info.raw})` : '';
+        if (em) em.textContent = info.rawDetail ? `(${info.rawDetail})` : '';
       }
     }
   }
 
   function updateTopChrome() {
-    const ob = document.getElementById('offlineBanner');
-    if (ob) ob.hidden = true;
-    const dot = document.getElementById('topApiDot');
-    dot.className = 'dot ok';
-    document.getElementById('topApiTxt').textContent = state.sseConnected ? 'API · SSE 실시간' : 'API 연결됨';
-    document.getElementById('topApiChip')?.classList.add('is-quiet-ok');
+    renderPartialFailureBanner();
     const bss = document.getElementById('bottomSseStatus');
-    if (bss) bss.innerHTML = `<span class="dot ok"></span> ${state.sseConnected ? 'SSE 실시간 연결됨' : 'API 연결됨'}`;
+    if (bss && !state._apiOffline) bss.innerHTML = `<span class="dot ok"></span> ${state.sseConnected ? 'SSE 실시간 연결됨' : 'API 연결됨'}`;
 
     // 프로젝트 스위처
     const pSel = document.getElementById('globalProjectSel');
@@ -764,7 +998,7 @@
           });
           if (r && r.prompted) return;
         } catch (err) {
-          cirToast(`상태 변경 실패: ${err.message || err}`, 'err');
+          cirToast(`상태 변경 실패: ${typeof humanErrorKo === 'function' ? humanErrorKo(err) : (err.message || err)}`, 'err');
         }
       });
       return;
@@ -781,7 +1015,7 @@
           const r = await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}`, 'PATCH', { priority: picked });
           await cirAfterTaskMutation('우선순위를 변경했습니다', undoToastAction(r?._undoEntryId));
         } catch (err) {
-          cirToast(`우선순위 변경 실패: ${err.message || err}`, 'err');
+          cirToast(`우선순위 변경 실패: ${typeof humanErrorKo === 'function' ? humanErrorKo(err) : (err.message || err)}`, 'err');
         }
       });
       return;
@@ -799,7 +1033,7 @@
           const r = await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}`, 'PATCH', payload);
           await cirAfterTaskMutation('담당자를 변경했습니다', undoToastAction(r?._undoEntryId));
         } catch (err) {
-          cirToast(`담당자 변경 실패: ${err.message || err}`, 'err');
+          cirToast(`담당자 변경 실패: ${typeof humanErrorKo === 'function' ? humanErrorKo(err) : (err.message || err)}`, 'err');
         }
       });
     }
@@ -1682,6 +1916,10 @@
       }
       tabName = canonical;
       cleanupTabTransitionOverlays(tabName);
+      if (prevTab !== tabName && !fromPopstate && !opts.keepSearch && state.search) {
+        state.search = '';
+        syncSearchInputUi();
+      }
       if (!opts.keepSelection) {
         closeInspectorDrawer();
       }
