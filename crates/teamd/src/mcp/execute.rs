@@ -225,7 +225,7 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                 claim::UNAUTHENTICATED_HEARTBEAT_VIA
             };
 
-            let (mut result, reeval_task_id) = {
+            let (mut result, reeval_task_id, delivered_note_ids, acked_note_ids) = {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
                 let ts = db::now_ms();
                 let updated_rows = conn
@@ -250,27 +250,40 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                 }
 
                 if let Some(tid) = task_id {
-                    let (task_is_verifying, can_write_link) = match db::get_task(&conn, tid) {
-                        Ok(Some(ref task)) => {
-                            let is_verifying =
-                                task.get("status").and_then(Value::as_str) == Some("verifying");
-                            let can_write = if caller.is_human {
-                                true
-                            } else if is_authenticated_device {
-                                claim::can_write_task_link_metadata(
-                                    &conn,
-                                    task,
-                                    Some(&host_id),
-                                    false,
-                                )
-                                .unwrap_or(false)
-                            } else {
-                                false
-                            };
-                            (is_verifying, can_write)
-                        }
-                        _ => (false, false),
-                    };
+                    let (task_is_verifying, can_write_link, can_deliver_notes) =
+                        match db::get_task(&conn, tid) {
+                            Ok(Some(ref task)) => {
+                                let is_verifying =
+                                    task.get("status").and_then(Value::as_str) == Some("verifying");
+                                let can_write = if caller.is_human {
+                                    true
+                                } else if is_authenticated_device {
+                                    claim::can_write_task_link_metadata(
+                                        &conn,
+                                        task,
+                                        Some(&host_id),
+                                        false,
+                                    )
+                                    .unwrap_or(false)
+                                } else {
+                                    false
+                                };
+                                let can_deliver = if caller.is_human {
+                                    false
+                                } else {
+                                    claim::can_write_task_link_metadata(
+                                        &conn,
+                                        task,
+                                        Some(&host_id),
+                                        false,
+                                    )
+                                    .unwrap_or(false)
+                                };
+                                (is_verifying, can_write, can_deliver)
+                            }
+                            _ => (false, false, false),
+                        };
+                    let ack_ids_input = claim::parse_ack_comment_ids(args.get("ack_comment_ids"));
                     // Unauthenticated local heartbeats may record fork_id only when unset,
                     // without attributing fork_id_host or target_head for link confirmation.
                     let eff_fork_id = if can_write_link || (!is_authenticated_device && !caller.is_human) {
@@ -329,15 +342,40 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                                 skipped_fork_id,
                                 skipped_target_head,
                             );
+                            let (delivered_ids, acked_ids) = if can_deliver_notes {
+                                let acked = claim::ack_notes_quietly(
+                                    &conn,
+                                    tid,
+                                    &host_id,
+                                    &ack_ids_input,
+                                );
+                                let delivered = claim::deliver_and_attach_pending_notes(
+                                    &conn,
+                                    tid,
+                                    &host_id,
+                                    &mut resp,
+                                );
+                                (delivered, acked)
+                            } else {
+                                resp["pending_notes"] = json!([]);
+                                (Vec::new(), Vec::new())
+                            };
                             let needs_reeval = eff_target_head.is_some();
-                            (resp, needs_reeval.then(|| tid.to_string()))
+                            (
+                                resp,
+                                needs_reeval.then(|| tid.to_string()),
+                                delivered_ids,
+                                acked_ids,
+                            )
                         }
                         Err(e) => return tool_result_err(e.to_string()),
                     }
                 } else {
                     (
-                        json!({ "host_id": host_id, "status": "active", "last_seen_at": ts, "overlaps": [] }),
+                        json!({ "host_id": host_id, "status": "active", "last_seen_at": ts, "overlaps": [], "pending_notes": [] }),
                         None,
+                        Vec::new(),
+                        Vec::new(),
                     )
                 }
             };
@@ -354,6 +392,26 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                 claim::attach_target_head_hint(&mut result, &task_ref);
             }
 
+            if !acked_note_ids.is_empty() {
+                state.publish(
+                    "task_notes_acked",
+                    Some(json!({
+                        "task_id": task_id.unwrap_or(""),
+                        "host_id": host_id,
+                        "comment_ids": acked_note_ids,
+                    })),
+                );
+            }
+            if !delivered_note_ids.is_empty() {
+                state.publish(
+                    "task_notes_delivered",
+                    Some(json!({
+                        "task_id": task_id.unwrap_or(""),
+                        "host_id": host_id,
+                        "comment_ids": delivered_note_ids,
+                    })),
+                );
+            }
             state.publish(
                 "heartbeat",
                 Some(json!({

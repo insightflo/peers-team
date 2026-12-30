@@ -11749,3 +11749,241 @@ fn claim_task_and_heartbeat_report_same_area_overlaps_non_blocking() {
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rest_heartbeat_and_ack_endpoint_deliver_notes_skip_worklog_self_and_publish_sse() {
+    let (handle, dir) = start_test_server(false);
+    let addr = handle.addr();
+    let base = format!("http://{addr}");
+    let add_task = hub_with_docs_area(&base);
+    let task_id = add_task(json!({"title": "노트 전달 테스트"}));
+
+    // Subscribe to live SSE stream before triggering note delivery & ack.
+    let mut sse_conn = TcpStream::connect(addr).expect("connect SSE");
+    sse_conn
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    sse_conn
+        .write_all(b"GET /api/team/stream HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    sse_conn.flush().unwrap();
+    let mut sse_reader = BufReader::new(sse_conn);
+    for _ in 0..30 {
+        let mut line = String::new();
+        sse_reader.read_line(&mut line).unwrap();
+        if line == ": connected\n" {
+            break;
+        }
+    }
+
+    let owner = McpAgent::connect(&base, "owner-mac");
+    let other = McpAgent::connect(&base, "other-a1");
+    let _ = owner.call("claim_task", json!({"task_id": task_id})).unwrap();
+
+    // Seed comments: 1 eligible human comment, 1 worklog (skip), 1 self-comment (skip), 1 blocker (eligible).
+    let (s, note_human) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/comments"),
+        Some(json!({"author": "human", "body": "우선 순위 확인", "entry_kind": "comment"})),
+        None,
+    );
+    assert_eq!(s, 201, "{note_human:?}");
+    let note_human_id = note_human["comment_id"].as_str().unwrap().to_string();
+
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/comments"),
+        Some(json!({"author": "human", "body": "내부 로그", "entry_kind": "worklog"})),
+        None,
+    );
+    assert_eq!(s, 201);
+
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/comments"),
+        Some(json!({"author": owner.host_id, "body": "내 메모", "entry_kind": "comment"})),
+        None,
+    );
+    assert_eq!(s, 201);
+
+    let (s, note_blocker) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/comments"),
+        Some(json!({"author": other.host_id, "body": "의존성 막힘", "entry_kind": "blocker"})),
+        None,
+    );
+    assert_eq!(s, 201, "{note_blocker:?}");
+    let note_blocker_id = note_blocker["comment_id"].as_str().unwrap().to_string();
+
+    // Unassigned agent heartbeat must NOT steal pending notes.
+    let other_auth = format!("Bearer {}", other.token);
+    let (s, _, hb_other) = http_json_with_headers(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": task_id})),
+        &[("Authorization", &other_auth)],
+    );
+    assert_eq!(s, 200, "{hb_other:?}");
+    assert_eq!(hb_other["pending_notes"], json!([]));
+
+    // Assigned owner heartbeat receives only the 2 eligible notes in FIFO order.
+    let owner_auth = format!("Bearer {}", owner.token);
+    let (s, _, hb1) = http_json_with_headers(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": task_id})),
+        &[("Authorization", &owner_auth)],
+    );
+    assert_eq!(s, 200, "{hb1:?}");
+    let notes = hb1["pending_notes"].as_array().expect("pending_notes array");
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert_eq!(notes[0]["comment_id"], note_human_id);
+    assert_eq!(notes[0]["delivery_status"], "delivered");
+    assert_eq!(notes[0]["delivered_to"], owner.host_id);
+    assert!(notes[0]["delivered_at"].as_i64().is_some());
+    assert!(notes[0]["read_at"].is_null());
+    assert_eq!(notes[1]["comment_id"], note_blocker_id);
+    assert_eq!(notes[1]["delivery_status"], "delivered");
+
+    // Second heartbeat returns empty pending_notes.
+    let (s, _, hb2) = http_json_with_headers(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": task_id})),
+        &[("Authorization", &owner_auth)],
+    );
+    assert_eq!(s, 200, "{hb2:?}");
+    assert_eq!(hb2["pending_notes"], json!([]));
+
+    // Invalid ack payload returns 400.
+    let (s, bad_ack) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/comments/ack"),
+        Some(json!({"comment_ids": "not-an-array"})),
+        None,
+    );
+    assert_eq!(s, 400, "{bad_ack:?}");
+
+    // Ack via REST endpoint marks delivered_at/read_at and keeps monotonicity on repeat.
+    let (s, ack1) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/comments/ack"),
+        Some(json!({"comment_ids": [note_human_id], "reader_host_id": owner.host_id})),
+        None,
+    );
+    assert_eq!(s, 200, "{ack1:?}");
+    assert_eq!(ack1["ok"], true);
+    let first_row = &ack1["acked"][0];
+    assert_eq!(first_row["comment_id"], note_human_id);
+    assert_eq!(first_row["delivery_status"], "read");
+    assert_eq!(first_row["read_by"], owner.host_id);
+    let first_delivered_at = first_row["delivered_at"].as_i64().unwrap();
+    let first_read_at = first_row["read_at"].as_i64().unwrap();
+
+    // Repeat ack from a different reader must NOT overwrite existing timestamps or read_by.
+    let (s, ack2) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/comments/ack"),
+        Some(json!({"comment_ids": [note_human_id], "reader_host_id": other.host_id})),
+        None,
+    );
+    assert_eq!(s, 200, "{ack2:?}");
+    let repeat_row = &ack2["acked"][0];
+    assert_eq!(repeat_row["delivered_at"].as_i64(), Some(first_delivered_at));
+    assert_eq!(repeat_row["read_at"].as_i64(), Some(first_read_at));
+    assert_eq!(repeat_row["read_by"], owner.host_id);
+
+    // Collect SSE lines and verify both delivery and ack events were published.
+    let mut saw_delivered = false;
+    let mut saw_acked = false;
+    for _ in 0..80 {
+        let mut line = String::new();
+        match sse_reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                if line.contains("\"reason\":\"task_notes_delivered\"") {
+                    saw_delivered = true;
+                }
+                if line.contains("\"reason\":\"task_notes_acked\"") {
+                    saw_acked = true;
+                }
+                if saw_delivered && saw_acked {
+                    break;
+                }
+            }
+        }
+    }
+    assert!(saw_delivered, "expected task_notes_delivered SSE event");
+    assert!(saw_acked, "expected task_notes_acked SSE event");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_heartbeat_delivers_pending_notes_and_acks_via_heartbeat() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let add_task = hub_with_docs_area(&base);
+    let task_id = add_task(json!({"title": "MCP 노트 전달 테스트"}));
+
+    let claude = McpAgent::connect(&base, "claude-mac");
+    let _ = claude.call("claim_task", json!({"task_id": task_id})).unwrap();
+
+    // Add 1 decision note (eligible), 1 self-comment (skip), 1 worklog (skip).
+    let (s, decision_note) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/comments"),
+        Some(json!({"author": "human", "body": "방식 A로 진행", "entry_kind": "decision"})),
+        None,
+    );
+    assert_eq!(s, 201, "{decision_note:?}");
+    let decision_id = decision_note["comment_id"].as_str().unwrap().to_string();
+
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/comments"),
+        Some(json!({"author": claude.host_id, "body": "내가 쓴 코멘트", "entry_kind": "comment"})),
+        None,
+    );
+    assert_eq!(s, 201);
+
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/comments"),
+        Some(json!({"author": "human", "body": "작업 로그", "entry_kind": "worklog"})),
+        None,
+    );
+    assert_eq!(s, 201);
+
+    // First MCP heartbeat receives only the human decision note.
+    let hb1 = claude.call("heartbeat", json!({"task_id": task_id})).unwrap();
+    let notes = hb1["pending_notes"].as_array().expect("pending_notes array");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0]["comment_id"], decision_id);
+    assert_eq!(notes[0]["delivery_status"], "delivered");
+
+    // Second MCP heartbeat acknowledges the delivered note via ack_comment_ids.
+    let hb2 = claude
+        .call(
+            "heartbeat",
+            json!({"task_id": task_id, "ack_comment_ids": [decision_id]}),
+        )
+        .unwrap();
+    assert_eq!(hb2["pending_notes"], json!([]));
+
+    let conn = db::connect(&dir.join("teamd.db")).unwrap();
+    let (delivered_at, read_at, read_by): (Option<i64>, Option<i64>, Option<String>) = conn
+        .query_row(
+            "SELECT delivered_at, read_at, read_by FROM task_comments WHERE comment_id = ?1",
+            [&decision_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert!(delivered_at.is_some());
+    assert!(read_at.is_some());
+    assert_eq!(read_by.as_deref(), Some(claude.host_id.as_str()));
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}

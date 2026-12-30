@@ -1185,6 +1185,33 @@ pub(super) fn execute_member_tool(
                         Some(&scope),
                     );
                     super::claim::attach_target_head_hint(&mut v, &task_snapshot);
+                    let ack_ids_input =
+                        super::claim::parse_ack_comment_ids(args.get("ack_comment_ids"));
+                    let acked_note_ids =
+                        super::claim::ack_notes_quietly(&conn, task_id, host_id, &ack_ids_input);
+                    let delivered_note_ids = super::claim::deliver_and_attach_pending_notes(
+                        &conn, task_id, host_id, &mut v,
+                    );
+                    if !acked_note_ids.is_empty() {
+                        state.publish(
+                            "task_notes_acked",
+                            Some(json!({
+                                "task_id": task_id,
+                                "host_id": host_id,
+                                "comment_ids": acked_note_ids,
+                            })),
+                        );
+                    }
+                    if !delivered_note_ids.is_empty() {
+                        state.publish(
+                            "task_notes_delivered",
+                            Some(json!({
+                                "task_id": task_id,
+                                "host_id": host_id,
+                                "comment_ids": delivered_note_ids,
+                            })),
+                        );
+                    }
                     tool_result_ok(v)
                 }
                 Err(e) => tool_result_err(e.to_string()),
