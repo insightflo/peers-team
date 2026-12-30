@@ -209,7 +209,7 @@ def run_cmd(cmd, timeout=3.0):
 
 def http_request(url, method="GET", headers=None, body=None, timeout=3.5):
     t0 = time.monotonic()
-    req_headers = {"User-Agent": "peers-doctor/0.2.7"}
+    req_headers = {"User-Agent": "peers-doctor/0.2.8"}
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
@@ -741,7 +741,7 @@ else:
             "params": {
                 "protocolVersion": "2025-03-26",
                 "capabilities": {},
-                "clientInfo": {"name": "peers-doctor", "version": "0.2.7"},
+                "clientInfo": {"name": "peers-doctor", "version": "0.2.8"},
             },
         }).encode("utf-8")
         m_code, _, m_body, m_ms, m_err = http_request(
