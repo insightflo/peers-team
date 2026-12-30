@@ -553,6 +553,7 @@
       renderCommandPaletteList(e.target.value);
     });
     document.getElementById('cmdInput')?.addEventListener('keydown', e => {
+      if (isImeComposing(e)) return;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         if (cmdItems.length) { cmdActiveIdx = (cmdActiveIdx + 1) % cmdItems.length; updateCmdSelectionHighlight(); }
@@ -569,6 +570,7 @@
     });
 
     window.addEventListener('keydown', e => {
+      if (isImeComposing(e)) return;
       const authOv = document.getElementById('authOverlay');
       if (authOv && !authOv.hidden) return;
       const cmdBd = document.getElementById('cmdBackdrop');
@@ -925,6 +927,7 @@
         toast('인스펙터 너비가 기본값으로 복원되었습니다.', 'ok');
       });
       resizerEl.addEventListener('keydown', e => {
+        if (isImeComposing(e)) return;
         const cur = Math.round(inspEl.getBoundingClientRect().width || 410);
         let next = null;
         if (e.key === 'ArrowLeft') next = Math.min(560, cur + 16);
@@ -1050,6 +1053,7 @@
     const getVisibleFolderTabs = () => folderTabs.filter(t => !t.classList.contains('ft-work-hidden'));
     folderTabs.forEach(tab => {
       tab.addEventListener('keydown', e => {
+        if (isImeComposing(e)) return;
         const visTabs = getVisibleFolderTabs();
         if (!visTabs.length) return;
         const curIdx = visTabs.indexOf(tab);
@@ -1071,6 +1075,7 @@
       const box = document.getElementById(containerId);
       if (!box) return;
       box.addEventListener('keydown', e => {
+        if (isImeComposing(e)) return;
         if (e.key !== 'Tab') return;
         const isClosed = box.hidden
           || box.getAttribute('aria-hidden') === 'true'
@@ -1237,6 +1242,7 @@
     // R03-04: 모바일 FAB & 스피드 다이얼 (키보드 화살표 탐색 + 포커스 복구)
     document.getElementById('mobFab')?.addEventListener('click', toggleMobFabMenu);
     document.getElementById('mobFabMenu')?.addEventListener('keydown', e => {
+      if (isImeComposing(e)) return;
       const menu = e.currentTarget;
       const items = Array.from(menu.querySelectorAll('.mob-fab-item')).filter(el => !el.disabled && el.offsetParent !== null);
       if (!items.length) return;

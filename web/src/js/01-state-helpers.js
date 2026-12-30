@@ -202,6 +202,11 @@
       .replace(/'/g, '&#39;');
   }
 
+  function isImeComposing(e) {
+    if (!e) return false;
+    return Boolean(e.isComposing || e.keyCode === 229 || e.which === 229);
+  }
+
   const REF_KIND_ALIASES = Object.freeze({
     task: 'task',
     tasks: 'task',

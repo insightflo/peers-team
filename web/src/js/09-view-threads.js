@@ -1602,6 +1602,7 @@
           }));
         });
         roomInp.addEventListener('keydown', e => {
+          if (isImeComposing(e)) return;
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
             e.preventDefault();
             sendRoomComment();

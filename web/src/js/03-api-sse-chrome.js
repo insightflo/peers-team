@@ -2103,6 +2103,7 @@
 
     // 키보드 접근성 (포커스 시 +/-/0/F/1/방향키)
     viewport.addEventListener('keydown', e => {
+      if (isImeComposing(e)) return;
       const vw = viewport.clientWidth, vh = viewport.clientHeight;
       if (e.key === '+' || e.key === '=') { e.preventDefault(); e.stopPropagation(); zoomAt(viewState.scale * 1.25, vw / 2, vh / 2, true); }
       else if (e.key === '-' || e.key === '_') { e.preventDefault(); e.stopPropagation(); zoomAt(viewState.scale / 1.25, vw / 2, vh / 2, true); }
@@ -2135,10 +2136,187 @@
     });
   }
 
+  let _focusRestoreDepth = 0;
+
+  function isFocusableVisibleForRestore(el) {
+    if (!el || !el.isConnected || el.disabled || el.hidden) return false;
+    if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.closest && el.closest('[hidden]')) return false;
+    if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return false;
+    return typeof el.focus === 'function';
+  }
+
+  function captureFocusSnapshot(root) {
+    if (!root || typeof document === 'undefined') return null;
+    if (typeof isAnyModalOrOverlayOpen === 'function' && isAnyModalOrOverlayOpen()) return null;
+    const ae = document.activeElement;
+    if (!ae || ae === document.body || ae === document.documentElement) return null;
+    if (typeof root.contains !== 'function' || !root.contains(ae)) return null;
+
+    const getAttr = (node, name) => (node && node.getAttribute ? (node.getAttribute(name) || '') : '');
+    const rowCandidates = [
+      { sel: '[data-inbox-key]', keyAttr: 'data-inbox-key' },
+      { sel: '[data-hm-key]', keyAttr: 'data-hm-key' },
+      { sel: '.hm-inbox-item', keyAttr: 'data-hm-key' },
+      { sel: '[data-room-thread]', keyAttr: 'data-room-thread' },
+      { sel: '[data-wbs-row]', keyAttr: 'data-id' },
+      { sel: '[data-task-id]', keyAttr: 'data-task-id' }
+    ];
+    let rowSelector = '';
+    let rowKey = '';
+    let rowKeyAttr = '';
+    let rowIndex = -1;
+    for (const cand of rowCandidates) {
+      const row = ae.closest ? ae.closest(cand.sel) : null;
+      if (row && root.contains(row)) {
+        const rows = Array.from(root.querySelectorAll(cand.sel)).filter(r => !r.hidden);
+        const idx = rows.indexOf(row);
+        if (idx >= 0) {
+          rowSelector = cand.sel;
+          rowKeyAttr = cand.keyAttr;
+          rowKey = getAttr(row, cand.keyAttr) || getAttr(row, 'data-inbox-key') || getAttr(row, 'data-hm-key');
+          rowIndex = idx;
+          break;
+        }
+      }
+    }
+
+    const actAttr = ae.hasAttribute && ae.hasAttribute('data-action')
+      ? 'data-action'
+      : (ae.hasAttribute && ae.hasAttribute('data-hm-act') ? 'data-hm-act' : '');
+    const actVal = actAttr ? getAttr(ae, actAttr) : '';
+
+    let selection = null;
+    const tag = String(ae.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA') {
+      try {
+        if (typeof ae.selectionStart === 'number' && typeof ae.selectionEnd === 'number') {
+          selection = {
+            start: ae.selectionStart,
+            end: ae.selectionEnd,
+            direction: ae.selectionDirection || 'none'
+          };
+        }
+      } catch {}
+    }
+
+    return {
+      tag,
+      type: tag === 'INPUT' ? String(ae.type || '').toLowerCase() : '',
+      id: ae.id || '',
+      ref: getAttr(ae, 'data-ref'),
+      actAttr,
+      actVal,
+      inboxKey: getAttr(ae, 'data-inbox-key'),
+      hmKey: getAttr(ae, 'data-hm-key'),
+      taskId: getAttr(ae, 'data-task-id'),
+      cirPick: getAttr(ae, 'data-cir-pick'),
+      roomThread: getAttr(ae, 'data-room-thread'),
+      wbsRow: getAttr(ae, 'data-wbs-row'),
+      dataId: getAttr(ae, 'data-id'),
+      testid: getAttr(ae, 'data-testid'),
+      ariaLabel: getAttr(ae, 'aria-label'),
+      thMode: getAttr(ae, 'data-thmode'),
+      rowSelector,
+      rowKeyAttr,
+      rowKey,
+      rowIndex,
+      selection
+    };
+  }
+
+  function restoreFocusSnapshot(root, snap) {
+    if (!root || !snap || typeof document === 'undefined') return;
+    if (typeof isAnyModalOrOverlayOpen === 'function' && isAnyModalOrOverlayOpen()) return;
+    const curAe = document.activeElement;
+    if (curAe && curAe !== document.body && curAe !== document.documentElement && !root.contains(curAe)) {
+      return;
+    }
+
+    const pick = sel => {
+      if (!sel) return null;
+      let hit = null;
+      try { hit = root.querySelector(sel); } catch { return null; }
+      return isFocusableVisibleForRestore(hit) ? hit : null;
+    };
+
+    const actPart = (snap.actAttr && snap.actVal) ? `[${snap.actAttr}="${cssEsc(snap.actVal)}"]` : '';
+    let target = null;
+
+    if (snap.id) target = pick(`#${cssEsc(snap.id)}`);
+    if (!target && snap.thMode) target = pick(`[data-thmode="${cssEsc(snap.thMode)}"]`);
+    if (!target && snap.rowKey && snap.rowKeyAttr) {
+      const rowScope = `[${snap.rowKeyAttr}="${cssEsc(snap.rowKey)}"]`;
+      if (snap.ref) target = pick(`${rowScope} [data-ref="${cssEsc(snap.ref)}"]`);
+      if (!target && actPart) target = pick(`${rowScope} ${actPart}`);
+      if (!target && snap.ariaLabel) target = pick(`${rowScope} ${snap.tag.toLowerCase()}[aria-label="${cssEsc(snap.ariaLabel)}"]`);
+      if (!target) target = pick(rowScope);
+    }
+    if (!target && snap.ref && actPart) target = pick(`[data-ref="${cssEsc(snap.ref)}"]${actPart}`);
+    if (!target && snap.inboxKey && actPart) target = pick(`[data-inbox-key="${cssEsc(snap.inboxKey)}"]${actPart}`);
+    if (!target && snap.hmKey && actPart) target = pick(`[data-hm-key="${cssEsc(snap.hmKey)}"]${actPart}`);
+    if (!target && snap.taskId && actPart) target = pick(`[data-task-id="${cssEsc(snap.taskId)}"]${actPart}`);
+    if (!target && snap.taskId && snap.cirPick) target = pick(`[data-task-id="${cssEsc(snap.taskId)}"][data-cir-pick="${cssEsc(snap.cirPick)}"]`);
+    if (!target && snap.taskId && snap.ref) target = pick(`[data-task-id="${cssEsc(snap.taskId)}"][data-ref="${cssEsc(snap.ref)}"]`);
+    if (!target && snap.wbsRow && snap.dataId) target = pick(`[data-wbs-row="${cssEsc(snap.wbsRow)}"][data-id="${cssEsc(snap.dataId)}"]`);
+    if (!target && snap.roomThread) target = pick(`[data-room-thread="${cssEsc(snap.roomThread)}"]`);
+    if (!target && snap.ref) target = pick(`[data-ref="${cssEsc(snap.ref)}"]`);
+    if (!target && snap.taskId) target = pick(`[data-task-id="${cssEsc(snap.taskId)}"]`);
+    if (!target && snap.testid) target = pick(`[data-testid="${cssEsc(snap.testid)}"]`);
+    if (!target && snap.ariaLabel) target = pick(`${snap.tag.toLowerCase()}[aria-label="${cssEsc(snap.ariaLabel)}"]`);
+
+    if (!target && snap.rowSelector && snap.rowIndex >= 0) {
+      let rows = [];
+      try { rows = Array.from(root.querySelectorAll(snap.rowSelector)).filter(r => !r.hidden); } catch { rows = []; }
+      if (rows.length > 0) {
+        const fallbackRow = rows[Math.min(snap.rowIndex, rows.length - 1)];
+        if (actPart) {
+          try {
+            const actBtn = fallbackRow.querySelector(actPart);
+            if (isFocusableVisibleForRestore(actBtn)) target = actBtn;
+          } catch {}
+        }
+        if (!target) {
+          const firstCtrl = fallbackRow.querySelector('button:not([disabled]):not([hidden]), a[href], input:not([disabled]):not([hidden]), select:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"])');
+          if (isFocusableVisibleForRestore(firstCtrl)) target = firstCtrl;
+        }
+        if (!target && isFocusableVisibleForRestore(fallbackRow)) target = fallbackRow;
+      }
+    }
+
+    if (!target) return;
+    try { target.focus({ preventScroll: true }); }
+    catch { try { target.focus(); } catch {} }
+
+    if (
+      snap.selection
+      && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
+      && String(target.tagName).toUpperCase() === snap.tag
+      && (snap.tag !== 'INPUT' || String(target.type || '').toLowerCase() === snap.type)
+      && typeof target.setSelectionRange === 'function'
+    ) {
+      try {
+        const len = String(target.value || '').length;
+        const s = Math.min(Math.max(0, snap.selection.start), len);
+        const e = Math.min(Math.max(0, snap.selection.end), len);
+        target.setSelectionRange(s, e, snap.selection.direction || 'none');
+      } catch {}
+    }
+  }
+
   function renderPreservingScroll(el, renderFn, opts = {}) {
     if (!el || typeof renderFn !== 'function') return;
+    const isOuter = _focusRestoreDepth === 0;
     const prevY = el.scrollTop;
-    renderFn();
+    const focusSnap = (isOuter && !opts.skipFocusRestore && !opts.resetTop)
+      ? captureFocusSnapshot(el)
+      : null;
+    _focusRestoreDepth += 1;
+    try {
+      renderFn();
+    } finally {
+      _focusRestoreDepth = Math.max(0, _focusRestoreDepth - 1);
+    }
     if (opts.resetTop) {
       el.scrollTop = 0;
     } else if (typeof opts.restoreY === 'number') {
@@ -2146,6 +2324,7 @@
     } else {
       el.scrollTop = prevY;
     }
+    if (focusSnap) restoreFocusSnapshot(el, focusSnap);
   }
 
   function renderMainView() {
@@ -2154,19 +2333,29 @@
     const el = document.getElementById('mainView');
     const prevY = el ? el.scrollTop : 0;
     const curTab = state.tab;
-    // MOB3-R06..R09: 현재 뷰 마킹 (모바일 전용 밀도 CSS 스코핑 · 데스크톱 무영향)
-    if (el) el.dataset.view = curTab;
-    if (curTab === 'portfolio') renderPortfolioView(el);
-    else if (curTab === 'wbs') renderWbsView(el);
-    else if (curTab === 'tasks') renderTasksView(el);
-    else if (curTab === 'areas') renderAreasView(el);
-    else if (curTab === 'inflight') renderInflightView(el);
-    else if (curTab === 'threads') renderThreadsView(el);
-    else if (curTab === 'devices') renderDevicesView(el);
-    renderMobActiveFilterBanner(el);
-    if (el) {
-      if (state._lastScrollTab === curTab) el.scrollTop = prevY;
-      else el.scrollTop = 0;
+    const sameTab = state._lastScrollTab === curTab;
+    const focusSnap = (el && sameTab) ? captureFocusSnapshot(el) : null;
+    _focusRestoreDepth += 1;
+    try {
+      // MOB3-R06..R09: 현재 뷰 마킹 (모바일 전용 밀도 CSS 스코핑 · 데스크톱 무영향)
+      if (el) el.dataset.view = curTab;
+      if (curTab === 'portfolio') renderPortfolioView(el);
+      else if (curTab === 'wbs') renderWbsView(el);
+      else if (curTab === 'tasks') renderTasksView(el);
+      else if (curTab === 'areas') renderAreasView(el);
+      else if (curTab === 'inflight') renderInflightView(el);
+      else if (curTab === 'threads') renderThreadsView(el);
+      else if (curTab === 'devices') renderDevicesView(el);
+      renderMobActiveFilterBanner(el);
+      if (el) {
+        if (sameTab) el.scrollTop = prevY;
+        else el.scrollTop = 0;
+      }
+      state._lastScrollTab = curTab;
+    } finally {
+      _focusRestoreDepth = Math.max(0, _focusRestoreDepth - 1);
     }
-    state._lastScrollTab = curTab;
+    if (el && focusSnap && _focusRestoreDepth === 0) {
+      restoreFocusSnapshot(el, focusSnap);
+    }
   }
