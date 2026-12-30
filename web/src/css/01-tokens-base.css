@@ -64,6 +64,11 @@
   --r-pill:999px;
   --r-panel:var(--r-lg);
   --r-card:var(--r-md);
+  /* [4-03] Canonical button heights (desktop 28/32/36px · mobile 44px tap target) */
+  --btn-h-sm:28px;
+  --btn-h-md:32px;
+  --btn-h-lg:36px;
+  --btn-h-tap:44px;
   --shadow-sm:0 1px 2px rgba(16,33,59,.04),0 3px 8px rgba(16,33,59,.02);
   --shadow-md:0 8px 28px rgba(19,44,70,.08);
   --shadow-lg:0 16px 42px rgba(15,23,42,.16);
