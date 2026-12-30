@@ -261,7 +261,30 @@
     return {};
   }
 
-  function hmIsAreaRejected(areaId, rejectedMap) {
+  function hmGetAreaRejection(area, rejectedMap) {
+    if (area && (area.rejected_at || area.rejected_by)) {
+      return {
+        reason: String(area.rejected_reason || '').trim(),
+        at: area.rejected_at ?? null,
+        by: area.rejected_by ?? null,
+        source: 'server',
+      };
+    }
+    const id = area && area.area_id ? String(area.area_id).trim() : '';
+    if (id && rejectedMap && typeof rejectedMap === 'object' && Object.prototype.hasOwnProperty.call(rejectedMap, id) && rejectedMap[id]) {
+      const entry = rejectedMap[id];
+      return {
+        reason: String((entry && entry.reason) || '').trim(),
+        at: (entry && entry.at) ?? null,
+        by: (entry && entry.by) ?? null,
+        source: 'local',
+      };
+    }
+    return null;
+  }
+
+  function hmIsAreaRejected(areaId, rejectedMap, areaObj) {
+    if (areaObj && (areaObj.rejected_at || areaObj.rejected_by)) return true;
     const id = String(areaId || '').trim();
     if (!id || !rejectedMap || typeof rejectedMap !== 'object') return false;
     return Boolean(Object.prototype.hasOwnProperty.call(rejectedMap, id) && rejectedMap[id]);
@@ -2136,8 +2159,8 @@
           const isArea = kind === 'area_approval';
           const targetType = isArea ? 'area' : 'task';
           const targetId = isArea ? (aid || String(it.ref_id || '')) : (tid || String(it.ref_id || ''));
-          if (isArea && hmIsAreaRejected(targetId, rejectedAreasMap)) return;
           const areaObj = isArea ? rawAreas.find(a => a && a.area_id === targetId) : null;
+          if (isArea && hmIsAreaRejected(targetId, rejectedAreasMap, areaObj)) return;
           const areaScopeFolders = (() => {
             if (!isArea) return [];
             const rawSub = String(it.subtitle || '');
@@ -2583,6 +2606,7 @@
     globalThis.hmDueCalendarMeta = hmDueCalendarMeta;
     globalThis.hmAssigneeLabel = hmAssigneeLabel;
     globalThis.hmGetRejectedAreasMap = hmGetRejectedAreasMap;
+    globalThis.hmGetAreaRejection = hmGetAreaRejection;
     globalThis.hmIsAreaRejected = hmIsAreaRejected;
     globalThis.hmGetInboxSnoozedMap = hmGetInboxSnoozedMap;
     globalThis.hmIsInboxSnoozed = hmIsInboxSnoozed;

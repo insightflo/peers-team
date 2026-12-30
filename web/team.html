@@ -13851,7 +13851,30 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     return {};
   }
 
-  function hmIsAreaRejected(areaId, rejectedMap) {
+  function hmGetAreaRejection(area, rejectedMap) {
+    if (area && (area.rejected_at || area.rejected_by)) {
+      return {
+        reason: String(area.rejected_reason || '').trim(),
+        at: area.rejected_at ?? null,
+        by: area.rejected_by ?? null,
+        source: 'server',
+      };
+    }
+    const id = area && area.area_id ? String(area.area_id).trim() : '';
+    if (id && rejectedMap && typeof rejectedMap === 'object' && Object.prototype.hasOwnProperty.call(rejectedMap, id) && rejectedMap[id]) {
+      const entry = rejectedMap[id];
+      return {
+        reason: String((entry && entry.reason) || '').trim(),
+        at: (entry && entry.at) ?? null,
+        by: (entry && entry.by) ?? null,
+        source: 'local',
+      };
+    }
+    return null;
+  }
+
+  function hmIsAreaRejected(areaId, rejectedMap, areaObj) {
+    if (areaObj && (areaObj.rejected_at || areaObj.rejected_by)) return true;
     const id = String(areaId || '').trim();
     if (!id || !rejectedMap || typeof rejectedMap !== 'object') return false;
     return Boolean(Object.prototype.hasOwnProperty.call(rejectedMap, id) && rejectedMap[id]);
@@ -15726,8 +15749,8 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           const isArea = kind === 'area_approval';
           const targetType = isArea ? 'area' : 'task';
           const targetId = isArea ? (aid || String(it.ref_id || '')) : (tid || String(it.ref_id || ''));
-          if (isArea && hmIsAreaRejected(targetId, rejectedAreasMap)) return;
           const areaObj = isArea ? rawAreas.find(a => a && a.area_id === targetId) : null;
+          if (isArea && hmIsAreaRejected(targetId, rejectedAreasMap, areaObj)) return;
           const areaScopeFolders = (() => {
             if (!isArea) return [];
             const rawSub = String(it.subtitle || '');
@@ -16173,6 +16196,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     globalThis.hmDueCalendarMeta = hmDueCalendarMeta;
     globalThis.hmAssigneeLabel = hmAssigneeLabel;
     globalThis.hmGetRejectedAreasMap = hmGetRejectedAreasMap;
+    globalThis.hmGetAreaRejection = hmGetAreaRejection;
     globalThis.hmIsAreaRejected = hmIsAreaRejected;
     globalThis.hmGetInboxSnoozedMap = hmGetInboxSnoozedMap;
     globalThis.hmIsInboxSnoozed = hmIsInboxSnoozed;
@@ -24841,17 +24865,61 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     }
   }
 
+  function isEndpointMissingError(err) {
+    const st = err && (err.status || err.statusCode);
+    return st === 404 || st === 405;
+  }
+
+  async function restoreAreaProposal(areaId, areaName = '', opts = {}) {
+    const id = String(areaId || '').trim();
+    if (!id) throw new Error('영역 정보를 찾을 수 없어요.');
+    try {
+      await api(`/api/areas/${encodeURIComponent(id)}/restore`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+    } catch (err) {
+      if (!isEndpointMissingError(err)) throw err;
+    }
+    clearRejectedAreaLocal(id);
+    if (!opts.silent) {
+      const label = areaName || ((state.areas || []).find(a => a && a.area_id === id)?.name) || '새 영역';
+      toast(`${label}을(를) 다시 승인 후보에 올렸어요.`, 'ok');
+      await refreshAll();
+    }
+  }
+
   async function rejectAreaProposal(areaId, reason = '', areaName = '') {
     const id = String(areaId || '').trim();
     if (!id) throw new Error('영역 정보를 찾을 수 없어요.');
-    saveRejectedAreaLocal(id, reason);
+    const trimmedReason = String(reason || '').trim();
+    const payload = trimmedReason ? { reason: trimmedReason } : {};
+    let usedFallback = false;
+    try {
+      await api(`/api/areas/${encodeURIComponent(id)}/reject`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      clearRejectedAreaLocal(id);
+    } catch (err) {
+      if (isEndpointMissingError(err)) {
+        usedFallback = true;
+        saveRejectedAreaLocal(id, trimmedReason);
+      } else {
+        throw err;
+      }
+    }
     const label = areaName || ((state.areas || []).find(a => a && a.area_id === id)?.name) || '새 영역';
     toast(`${label}을(를) 받지 않기로 했어요.`, 'ok', {
       label: '되돌리기',
       onClick: async () => {
-        clearRejectedAreaLocal(id);
-        toast(`${label}을(를) 다시 승인 후보에 올렸어요.`, 'ok');
-        await refreshAll();
+        if (usedFallback) {
+          clearRejectedAreaLocal(id);
+          toast(`${label}을(를) 다시 승인 후보에 올렸어요.`, 'ok');
+          await refreshAll();
+        } else {
+          await restoreAreaProposal(id, label);
+        }
       }
     });
     await refreshAll();
@@ -25581,6 +25649,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     window.saveRejectedAreaLocal = saveRejectedAreaLocal;
     window.clearRejectedAreaLocal = clearRejectedAreaLocal;
     window.rejectAreaProposal = rejectAreaProposal;
+    window.restoreAreaProposal = restoreAreaProposal;
     window.rejectTaskProposal = rejectTaskProposal;
     window.openRefKeepTab = openRefKeepTab;
     ensureDecUxGlobalBindings();
@@ -32124,7 +32193,12 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     const rejectedAreasMap = (typeof loadRejectedAreasLocal === 'function')
       ? loadRejectedAreasLocal()
       : ((typeof hmGetRejectedAreasMap === 'function') ? hmGetRejectedAreasMap() : {});
-    const rejectedAreaInfo = !rfApproved && rejectedAreasMap && rejectedAreasMap[a.area_id] ? rejectedAreasMap[a.area_id] : null;
+    const rawRejection = (typeof hmGetAreaRejection === 'function')
+      ? hmGetAreaRejection(a, rejectedAreasMap)
+      : ((a && (a.rejected_at || a.rejected_by))
+        ? { reason: String(a.rejected_reason || '').trim(), at: a.rejected_at ?? null, by: a.rejected_by ?? null, source: 'server' }
+        : (rejectedAreasMap && rejectedAreasMap[a.area_id] ? rejectedAreasMap[a.area_id] : null));
+    const rejectedAreaInfo = !rfApproved ? rawRejection : null;
     const rfAreaTasks = (state.tasks || []).filter(t => t.area_id === a.area_id);
     const activeTasks = inspSortTasksByUrgency(
       rfAreaTasks.filter(t => !isTaskProgressDoneStatus(t.status) && t.status !== 'cancelled')
@@ -32357,18 +32431,32 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     });
     document.getElementById('btnInspRejectAreaSubmit')?.addEventListener('click', async () => {
       const reason = String(document.getElementById('inspRejectAreaInput')?.value || '').trim();
-      if (typeof rejectAreaProposal === 'function') {
-        await rejectAreaProposal(a.area_id, reason, a.name);
-      } else {
-        toast(`${a.name || '새 영역'}을(를) 받지 않기로 했어요.`, 'ok');
+      try {
+        if (typeof rejectAreaProposal === 'function') {
+          await rejectAreaProposal(a.area_id, reason, a.name);
+        } else {
+          toast(`${a.name || '새 영역'}을(를) 받지 않기로 했어요.`, 'ok');
+        }
+        const latest = (state.areas || []).find(x => x && x.area_id === a.area_id) || a;
+        openAreaInspector(latest, opts);
+      } catch (err) {
+        toast((err && err.message) || '처리에 실패했어요.', 'err');
       }
-      openAreaInspector(a, opts);
     });
     document.getElementById('btnInspRestoreAreaProposal')?.addEventListener('click', async () => {
-      if (typeof clearRejectedAreaLocal === 'function') clearRejectedAreaLocal(a.area_id);
-      toast(`${a.name || '새 영역'}을(를) 다시 승인 후보에 올렸어요.`, 'ok');
-      await refreshAll();
-      openAreaInspector(a, opts);
+      try {
+        if (typeof restoreAreaProposal === 'function') {
+          await restoreAreaProposal(a.area_id, a.name);
+        } else {
+          if (typeof clearRejectedAreaLocal === 'function') clearRejectedAreaLocal(a.area_id);
+          toast(`${a.name || '새 영역'}을(를) 다시 승인 후보에 올렸어요.`, 'ok');
+          await refreshAll();
+        }
+        const latest = (state.areas || []).find(x => x && x.area_id === a.area_id) || a;
+        openAreaInspector(latest, opts);
+      } catch (err) {
+        toast((err && err.message) || '처리에 실패했어요.', 'err');
+      }
     });
   }
 
