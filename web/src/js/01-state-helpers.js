@@ -118,7 +118,6 @@
     obRole: (() => { try { return localStorage.getItem('pt.onboarding.role') || 'solo'; } catch { return 'solo'; } })(),
     obExpandedStep: null,
     obStepGuideOpen: null,
-    obTplCat: '인기',
     obDraftText: '',
     healthSnap: null,
     pendingEnroll: null,
