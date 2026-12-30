@@ -207,6 +207,84 @@
     return '이';
   }
 
+  function tasksObjectParticle(word) {
+    const s = String(word || '').trim();
+    if (!s) return '을';
+    const ch = s.charCodeAt(s.length - 1);
+    if (ch >= 0xAC00 && ch <= 0xD7A3) return ((ch - 0xAC00) % 28 === 0) ? '를' : '을';
+    return '을';
+  }
+
+  function tasksParseDeps(val) {
+    if (typeof parseList === 'function') return parseList(val).map(x => String(x || '').trim()).filter(Boolean);
+    if (Array.isArray(val)) return val.map(x => String(x || '').trim()).filter(Boolean);
+    if (!val) return [];
+    try { const p = JSON.parse(val); return Array.isArray(p) ? p.map(x => String(x || '').trim()).filter(Boolean) : []; } catch { return []; }
+  }
+
+  function tasksResolveUnresolvedDeps(t) {
+    if (!t || typeof t !== 'object') return [];
+    const depIds = tasksParseDeps(t.depends_on);
+    if (!depIds.length) return [];
+    const selfId = String(t.task_id || '').trim();
+    const byId = new Map((state.tasks || []).filter(x => x && x.task_id).map(x => [String(x.task_id).trim(), x]));
+    const out = [];
+    const seen = new Set();
+    for (const did of depIds) {
+      if (!did || did === selfId || seen.has(did)) continue;
+      seen.add(did);
+      const depTask = byId.get(did);
+      if (depTask) {
+        const st = String(depTask.status || '').trim().toLowerCase();
+        if (isTaskProgressDoneStatus(st) || st === 'cancelled') continue;
+        const cleanTitle = String(depTask.title || '').trim();
+        out.push({ id: depTask.task_id, title: cleanTitle && !tasksLooksRawId(cleanTitle) ? cleanTitle : '앞선 할일' });
+      } else {
+        out.push({ id: did, title: '앞선 할일' });
+      }
+    }
+    return out;
+  }
+
+  function tasksFormatWaitingHint(unresolved) {
+    if (!Array.isArray(unresolved) || !unresolved.length) return null;
+    if (unresolved.length === 1) {
+      const fullTitle = unresolved[0].title || '앞선 할일';
+      const shortTitle = truncText(fullTitle, 20);
+      return {
+        text: `${shortTitle}${tasksObjectParticle(fullTitle)} 기다려요`,
+        title: `앞선 할일 기다리는 중: ${fullTitle}`
+      };
+    }
+    const first = unresolved[0].title || '앞선 할일';
+    const shortFirst = truncText(first, 14);
+    return {
+      text: `${shortFirst} 외 ${unresolved.length - 1}개를 기다려요`,
+      title: `앞선 할일 기다리는 중: ${unresolved.map(d => d.title).join(', ')}`
+    };
+  }
+
+  function tasksWouldCreateDepCycle(taskId, candidateId, allTasks) {
+    const srcId = String(taskId || '').trim();
+    const candId = String(candidateId || '').trim();
+    if (!srcId || !candId || srcId === candId) return true;
+    const byId = new Map((allTasks || []).filter(x => x && x.task_id).map(x => [String(x.task_id).trim(), x]));
+    const visited = new Set();
+    const stack = [candId];
+    while (stack.length) {
+      const cur = stack.pop();
+      if (cur === srcId) return true;
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      const node = byId.get(cur);
+      if (!node) continue;
+      for (const nextId of tasksParseDeps(node.depends_on)) {
+        if (!visited.has(nextId)) stack.push(nextId);
+      }
+    }
+    return false;
+  }
+
   function tasksClearSearchInputUi() {
     state.search = '';
     const sInp = document.getElementById('globalSearchInput');
@@ -460,9 +538,224 @@
       }, { signal: ac.signal });
     }, 0);
   }
+  function openTaskDepsPicker(anchorEl, task, opts = {}) {
+    if (!task || !task.task_id) return;
+    const prev = document.getElementById('ptDepsPop');
+    if (prev) {
+      const sameAnchor = anchorEl && prev._anchorEl === anchorEl;
+      if (typeof prev._cleanup === 'function') prev._cleanup();
+      else prev.remove();
+      if (sameAnchor) return;
+    }
+    const tid = String(task.task_id);
+    const getLiveTask = () => (state.tasks || []).find(x => x && String(x.task_id) === tid) || task;
+    let draftDeps = tasksParseDeps(getLiveTask().depends_on);
+    let query = '';
+    let saving = false;
+
+    const pop = document.createElement('div');
+    pop.id = 'ptDepsPop';
+    pop.className = 'pln-col-pop';
+    pop._anchorEl = anchorEl || null;
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', `${task.title || '할일'} 앞선 일 고르기`);
+    const rect = anchorEl && anchorEl.getBoundingClientRect ? anchorEl.getBoundingClientRect() : null;
+    const popW = 296;
+    const left = rect
+      ? Math.min(window.innerWidth - popW - 12, Math.max(12, rect.left))
+      : Math.max(12, Math.round((window.innerWidth - popW) / 2));
+    const top = rect
+      ? Math.min(window.innerHeight - 360, Math.max(12, rect.bottom + 6))
+      : Math.max(48, Math.round((window.innerHeight - 360) / 2));
+    pop.style.cssText = `width:${popW}px;max-width:calc(100vw - 24px);padding:10px;display:flex;flex-direction:column;gap:8px;z-index:1200;left:${left}px;top:${top}px`;
+    pop.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <b style="font-size:12.5px">앞선 일 고르기</b>
+        <button type="button" class="btn xs ghost" data-deps-close="1" aria-label="닫기" style="padding:0 6px">✕</button>
+      </div>
+      <div class="muted" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(task.title || '할일')}</div>
+      <input type="search" id="ptDepsSearchInp" class="f-input" placeholder="할일 이름으로 찾기…" aria-label="앞선 할일 이름으로 찾기" autocomplete="off" style="font-size:12px;padding:5px 8px">
+      <div id="ptDepsSelected" style="display:flex;flex-wrap:wrap;gap:4px;min-height:20px" aria-label="고른 앞선 일"></div>
+      <div id="ptDepsList" role="listbox" aria-label="할일 후보" style="display:flex;flex-direction:column;gap:2px;max-height:190px;overflow-y:auto;border-top:1px solid var(--border);padding-top:6px"></div>
+      <div id="ptDepsPopErr" class="pt-inline-err" role="alert" style="font-size:11px" hidden></div>
+    `;
+    document.body.appendChild(pop);
+
+    const ac = new AbortController();
+    const closePop = (restoreFocus = false) => {
+      ac.abort();
+      pop.remove();
+      if (restoreFocus && anchorEl && anchorEl.isConnected) {
+        try { anchorEl.focus(); } catch {}
+      }
+    };
+    pop._cleanup = () => closePop(false);
+
+    const resolveDepLabel = id => {
+      const hit = (state.tasks || []).find(x => x && String(x.task_id) === String(id));
+      if (!hit) return '알 수 없는 할일';
+      const title = String(hit.title || '').trim();
+      return title && !tasksLooksRawId(title) ? title : '앞선 할일';
+    };
+
+    const setErr = msg => {
+      const errEl = pop.querySelector('#ptDepsPopErr');
+      if (!errEl) return;
+      errEl.textContent = msg || '';
+      errEl.hidden = !msg;
+    };
+
+    const persistDeps = async nextDeps => {
+      if (saving) return;
+      const prevDeps = draftDeps.slice();
+      draftDeps = nextDeps.slice();
+      saving = true;
+      setErr('');
+      renderPickerLists();
+      try {
+        const live = getLiveTask();
+        const payload = { depends_on: nextDeps };
+        if (live && live.version !== undefined && live.version !== null && Number.isFinite(Number(live.version))) {
+          payload.expected_version = Number(live.version);
+        }
+        const r = await api(`/api/tasks/${encodeURIComponent(tid)}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        if (live) live.depends_on = nextDeps.slice();
+        toast(`"${truncText(task.title || '할일', 18)}" 앞선 일을 저장했어요`, 'ok', undoToastAction(r?._undoEntryId));
+        if (typeof opts.onChange === 'function') await opts.onChange(nextDeps.slice(), r);
+        await refreshAll();
+        const refreshed = getLiveTask();
+        draftDeps = tasksParseDeps(refreshed.depends_on);
+      } catch (err) {
+        draftDeps = prevDeps;
+        const msg = (err && err.message) ? err.message : '앞선 일을 저장하지 못했어요.';
+        setErr(msg);
+        toast(msg, 'err');
+      } finally {
+        saving = false;
+        if (pop.isConnected) renderPickerLists();
+      }
+    };
+
+    const renderPickerLists = () => {
+      const selEl = pop.querySelector('#ptDepsSelected');
+      const listEl = pop.querySelector('#ptDepsList');
+      if (!selEl || !listEl) return;
+      if (draftDeps.length) {
+        selEl.innerHTML = draftDeps.map(did => {
+          const lbl = resolveDepLabel(did);
+          return `<span class="badge cyan" style="display:inline-flex;align-items:center;gap:4px;max-width:100%"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(truncText(lbl, 22))}</span><button type="button" data-dep-rm="${esc(did)}" ${saving ? 'disabled' : ''} aria-label="${esc(lbl)} 빼기" style="appearance:none;-webkit-appearance:none;background:transparent;border:0;color:inherit;padding:0 1px;cursor:pointer;font-size:12px;line-height:1">×</button></span>`;
+        }).join('');
+      } else {
+        selEl.innerHTML = '<span class="muted" style="font-size:11px">고른 앞선 일이 없어요.</span>';
+      }
+      const q = query.trim().toLowerCase();
+      const allTasks = state.tasks || [];
+      const draftSet = new Set(draftDeps);
+      const candidates = allTasks.filter(t => {
+        if (!t || !t.task_id) return false;
+        const id = String(t.task_id);
+        if (id === tid) return false;
+        if (String(t.status || '').toLowerCase() === 'cancelled') return false;
+        if (!q) return true;
+        const title = String(t.title || '').toLowerCase();
+        const area = String(t.area_name || '').toLowerCase();
+        return title.includes(q) || area.includes(q);
+      });
+      candidates.sort((a, b) => {
+        const aSel = draftSet.has(String(a.task_id)) ? 0 : 1;
+        const bSel = draftSet.has(String(b.task_id)) ? 0 : 1;
+        if (aSel !== bSel) return aSel - bSel;
+        const aDone = isTaskProgressDoneStatus(a.status) ? 1 : 0;
+        const bDone = isTaskProgressDoneStatus(b.status) ? 1 : 0;
+        if (aDone !== bDone) return aDone - bDone;
+        return String(a.title || '').localeCompare(String(b.title || ''), 'ko');
+      });
+      const shown = candidates.slice(0, 30);
+      if (!shown.length) {
+        listEl.innerHTML = '<div class="muted" style="font-size:11.5px;padding:10px 4px;text-align:center">찾은 할일이 없어요.</div>';
+      } else {
+        listEl.innerHTML = shown.map(cand => {
+          const cid = String(cand.task_id);
+          const picked = draftSet.has(cid);
+          const wouldCycle = !picked && tasksWouldCreateDepCycle(tid, cid, allTasks);
+          const lbl = resolveDepLabel(cid);
+          const doneTag = isTaskProgressDoneStatus(cand.status) ? '<span class="muted" style="font-size:10px;flex-shrink:0">끝남</span>' : '';
+          const cycleTag = wouldCycle ? '<span class="muted" style="font-size:10px;flex-shrink:0">서로 대기</span>' : '';
+          return `<button type="button" class="btn xs ghost" role="option" aria-selected="${picked ? 'true' : 'false'}" data-dep-toggle="${esc(cid)}" ${(saving || wouldCycle) ? 'disabled' : ''} title="${esc(wouldCycle ? '서로 기다리게 되어 고를 수 없어요' : lbl)}" style="justify-content:space-between;width:100%;gap:6px;text-align:left;${picked ? 'background:var(--cyan-bg);color:var(--text);font-weight:700' : ''}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0">${picked ? '✓ ' : ''}${esc(lbl)}</span>${doneTag}${cycleTag}</button>`;
+        }).join('');
+      }
+      selEl.querySelectorAll('[data-dep-rm]').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.preventDefault();
+          e.stopPropagation();
+          const rmId = btn.dataset.depRm;
+          persistDeps(draftDeps.filter(x => x !== rmId));
+        });
+      });
+      listEl.querySelectorAll('[data-dep-toggle]').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.preventDefault();
+          e.stopPropagation();
+          const toggleId = btn.dataset.depToggle;
+          if (!toggleId) return;
+          const next = draftDeps.includes(toggleId)
+            ? draftDeps.filter(x => x !== toggleId)
+            : [...draftDeps, toggleId];
+          persistDeps(next);
+        });
+      });
+    };
+
+    renderPickerLists();
+
+    pop.querySelector('[data-deps-close]')?.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      closePop(true);
+    });
+    const searchInp = pop.querySelector('#ptDepsSearchInp');
+    searchInp?.addEventListener('input', () => {
+      query = searchInp.value || '';
+      renderPickerLists();
+    });
+    searchInp?.addEventListener('keydown', ev => {
+      const ime = (typeof isImeComposing === 'function') ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+      if (ime) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closePop(true);
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        const firstOpt = pop.querySelector('#ptDepsList [data-dep-toggle]:not([disabled])');
+        if (firstOpt) firstOpt.click();
+      }
+    });
+    requestAnimationFrame(() => {
+      searchInp?.focus();
+    });
+    setTimeout(() => {
+      document.addEventListener('click', ev => {
+        if (!pop.contains(ev.target) && ev.target !== anchorEl) closePop(false);
+      }, { signal: ac.signal });
+      window.addEventListener('keydown', ev => {
+        const ime = (typeof isImeComposing === 'function') ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+        if (ime) return;
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          closePop(true);
+        }
+      }, { signal: ac.signal });
+    }, 0);
+  }
   if (typeof window !== 'undefined') {
     window.tasksQuickDueDateMs = tasksQuickDueDateMs;
     window.openTaskDuePopover = openTaskDuePopover;
+    window.openTaskDepsPicker = openTaskDepsPicker;
+    window.tasksResolveUnresolvedDeps = tasksResolveUnresolvedDeps;
   }
 
   function taskCardHtml(t, cardOpts = null) {
@@ -487,6 +780,8 @@
     const uxiAssigneeHtml = tasksAssigneeDisplayHtml(t);
     const isBlockedCard = t.status === 'blocked' || t.status === 'failed';
     const isLateCard = tasksIsLate(t);
+    const unresolvedDeps = (!isDoneCard && !isCancelledCard) ? tasksResolveUnresolvedDeps(t) : [];
+    const waitingHint = tasksFormatWaitingHint(unresolvedDeps);
     const dueLabel = tasksFormatDueKo(t.due_at);
     const dueBadgeHtml = isLateCard
       ? `<button type="button" class="badge warn tc-due tabular-nums" data-due-pop="${esc(t.task_id)}" aria-haspopup="dialog" title="${dueLabel ? `마감: ${esc(fmtIsoInput(t.due_at))} · 눌러서 다시 정하기` : '마감 지남 · 눌러서 다시 정하기'}">${esc(dueLabel || '늦음')}</button>`
@@ -517,6 +812,7 @@
           ${prBadgeHtml}
         </div>
         <button type="button" class="tc-title task-title" data-tc-open="${esc(t.task_id)}" style="text-align:left;width:100%;padding:0;margin:0;background:transparent;border:0;color:inherit">${esc(t.title)}</button>
+        ${waitingHint ? `<button type="button" class="tc-dep-hint" data-tc-deps="${esc(t.task_id)}" aria-haspopup="dialog" title="${esc(waitingHint.title)} · 눌러서 앞선 일 바꾸기" style="appearance:none;-webkit-appearance:none;display:block;width:100%;text-align:left;background:transparent;border:0;padding:2px 0 0;margin:0;font-size:11px;font-weight:600;color:var(--amber, var(--soft));overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer">${esc(waitingHint.text)}</button>` : ''}
         ${isBlockedCard ? `<div class="tc-block-reason muted" style="font-size:11px;margin-top:3px">막힌 까닭: ${esc(resolveBlockReasonLabel(t))}</div>` : ''}
         ${uxiCtx.length ? `<div class="uxi-card-ctx">${uxiCtx.map(c => `<span class="uxi-ctx-chip">${c.icon ? `${icoSvg(c.icon, 11)} ` : ''}${esc(c.text)}</span>`).join('')}</div>` : ''}
         <div class="tc-foot">
@@ -525,6 +821,7 @@
             ${pickupOrder !== null && pickupTotal > 1 ? `<button type="button" class="btn xs ghost" data-tc-qmove="up" data-task-id="${esc(t.task_id)}" ${pickupOrder === 0 ? 'disabled' : ''} title="위로 올리기" aria-label="${esc(t.title)} 위로 올리기" style="padding:0 5px">↑</button><button type="button" class="btn xs ghost" data-tc-qmove="dn" data-task-id="${esc(t.task_id)}" ${pickupOrder === pickupTotal - 1 ? 'disabled' : ''} title="아래로 내리기" aria-label="${esc(t.title)} 아래로 내리기" style="padding:0 5px">↓</button>` : ''}
             ${isBlockedCard ? `<button type="button" class="tc-blockreason-btn" data-tc-blockreason="${esc(t.task_id)}" title="이력에서 막힌 까닭 확인" aria-label="${esc(t.title)} 막힌 까닭 보기">까닭 보기</button>` : ''}
             ${isBlockedCard && nextSt ? `<button type="button" class="tc-unblock-btn" data-tc-adv="${esc(t.task_id)}" data-tc-next="${esc(nextSt)}" title="막힘 풀고 ${esc(tasksStatusLabel(nextSt))} 단계로 옮기기" aria-label="${esc(t.title)} 막힘 풀기">풀기 →</button>` : ''}
+            ${!isBlockedCard && canCancelCard && !waitingHint ? `<button type="button" class="btn xs ghost" data-tc-deps="${esc(t.task_id)}" aria-haspopup="dialog" title="앞선 일 고르기" aria-label="${esc(t.title)} 앞선 일 고르기" style="padding:0 6px">앞선 일</button>` : ''}
             ${canCancelCard ? `<button type="button" class="btn xs ghost" data-tc-cancel="${esc(t.task_id)}" title="안 하기로 표시" aria-label="${esc(t.title)} 안 하기로" style="padding:0 6px">안 하기로</button>` : ''}
             <button type="button" class="tc-move-btn" data-tc-move="${esc(t.task_id)}" aria-label="${esc(t.title)} 상태 바꾸기">상태 바꾸기</button>
           </span>
@@ -665,7 +962,11 @@
                   ${plnCols.id ? `<td class="mono muted">${esc(fmtHumanId(t.task_id, 'task'))}</td>` : ''}
                   ${plnCols.assignee ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="assignee" data-task-id="${esc(t.task_id)}" title="눌러서 담당 바꾸기" aria-haspopup="menu">${tasksAssigneeDisplayHtml(t)}</button></td>` : ''}
                   ${plnCols.area ? `<td>${(t.area_id && t.area_name !== '공용' && t.area_name !== '공통') ? refHtml({ kind: 'area', id: t.area_id, label: t.area_name || t.area_id, cls: 'pt-ref-inline' }) : `<span data-noref="${esc(t.area_name || 'area')}">${esc(t.area_name || '-')}</span>`}</td>` : ''}
-                  <td><button type="button" class="tc-title task-title" data-tc-open="${esc(t.task_id)}" style="text-align:left;padding:0;margin:0;background:transparent;border:0;color:inherit;font-weight:700">${esc(t.title)}</button>${tasksIsLate(t, nowMs) ? ` <button type="button" class="badge warn" data-due-pop="${esc(t.task_id)}" aria-haspopup="dialog" title="눌러서 마감 다시 정하기">늦음</button>` : ''}</td>
+                  <td><button type="button" class="tc-title task-title" data-tc-open="${esc(t.task_id)}" style="text-align:left;padding:0;margin:0;background:transparent;border:0;color:inherit;font-weight:700">${esc(t.title)}</button>${tasksIsLate(t, nowMs) ? ` <button type="button" class="badge warn" data-due-pop="${esc(t.task_id)}" aria-haspopup="dialog" title="눌러서 마감 다시 정하기">늦음</button>` : ''}${(() => {
+                    const wh = (!isTaskProgressDoneStatus(t.status) && String(t.status || '').toLowerCase() !== 'cancelled') ? tasksFormatWaitingHint(tasksResolveUnresolvedDeps(t)) : null;
+                    if (wh) return `<div style="margin-top:2px"><button type="button" class="tc-dep-hint" data-tc-deps="${esc(t.task_id)}" aria-haspopup="dialog" title="${esc(wh.title)} · 눌러서 앞선 일 바꾸기" style="appearance:none;-webkit-appearance:none;background:transparent;border:0;padding:0;margin:0;font-size:11px;font-weight:600;color:var(--amber, var(--soft));cursor:pointer;text-align:left">${esc(wh.text)}</button></div>`;
+                    return '';
+                  })()}</td>
                   ${plnCols.priority ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="priority" data-task-id="${esc(t.task_id)}" title="눌러서 중요도 바꾸기" aria-haspopup="menu"><span class="badge">${esc(t.priority)}</span></button></td>` : ''}
                   ${plnCols.status ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="status" data-task-id="${esc(t.task_id)}" title="눌러서 상태 바꾸기" aria-haspopup="menu">${statusBadge(t.status)}</button></td>` : ''}
                   ${plnCols.pr ? `<td class="mono tabular-nums">${t.pr_number ? refHtml({ kind: 'pr', id: String(t.pr_number), label: `#${t.pr_number}`, cls: 'pt-ref-inline' }) : '-'}</td>` : ''}
@@ -813,6 +1114,9 @@
         }).join('')}
       </div>`;
       const queuedOrdered = tasks.filter(t => cols[0].match(t.status)).slice().sort(tasksPickupCompare);
+      const queuedReady = queuedOrdered.filter(t => tasksResolveUnresolvedDeps(t).length === 0);
+      const queuedWaiting = queuedOrdered.filter(t => tasksResolveUnresolvedDeps(t).length > 0);
+      const waitingDepsOpen = Boolean(state.kanbanWaitingDepsOpen);
       const colDot = { queued: '', running: 'ok pulse', verifying: 'cyan', blocked: 'danger', done: 'ok' };
       const doneCutoffMs = nowMs - 7 * 86400000;
       const getTaskDoneAt = t => Number(t.completed_at || t.closed_at || t.updated_at || t.created_at || 0);
@@ -823,7 +1127,7 @@
         const overWip = limit > 0 && items.length > limit;
         const autoCollapsed = prefs.hideEmpty && items.length === 0 && !hasVisibleCancelled && !state.kanbanExpandedCols.has(c.key);
         const isCollapsed = state.kanbanCollapsedCols.has(c.key) || autoCollapsed;
-        let visibleItems = items;
+        let visibleItems = c.key === 'queued' ? queuedReady : items;
         let olderDoneCount = 0;
         if (c.key === 'done' && !hasSearch) {
           const older = items.filter(t => getTaskDoneAt(t) < doneCutoffMs);
@@ -832,6 +1136,15 @@
             visibleItems = items.filter(t => getTaskDoneAt(t) >= doneCutoffMs);
           }
         }
+        const queuedWaitingHtml = (c.key === 'queued' && queuedWaiting.length > 0) ? `
+          <div class="kanban-waiting-group" style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--border-2);display:flex;flex-direction:column;gap:6px">
+            <button type="button" class="btn xs ghost tabular-nums" data-toggle-waiting-deps="${waitingDepsOpen ? '0' : '1'}" aria-expanded="${waitingDepsOpen ? 'true' : 'false'}" aria-controls="queuedWaitingList" style="width:100%;justify-content:space-between;color:var(--soft);font-weight:700">
+              <span>${waitingDepsOpen ? '▾' : '▸'} 앞선 일을 기다려요 ${queuedWaiting.length}</span>
+            </button>
+            <div id="queuedWaitingList" style="display:${waitingDepsOpen ? 'flex' : 'none'};flex-direction:column;gap:8px">
+              ${waitingDepsOpen ? queuedWaiting.map(t => taskCardHtml(t)).join('') : ''}
+            </div>
+          </div>` : '';
         return `
           <div class="kanban-col ${overWip ? 'wip-exceeded' : ''} ${isCollapsed ? 'collapsed-col' : ''}" data-drop-col="${c.key}" style="${prefs.hideEmpty && !isCollapsed ? 'flex:1;min-width:190px' : ''}">
             <div class="kanban-col-head">
@@ -849,12 +1162,13 @@
               </span>
             </div>
             <div class="kanban-col-body">
-              ${c.key === 'queued' && items.length > 0 ? `<div class="muted" style="font-size:11px;padding:0 2px 4px">위에서부터 에이전트가 가져가요 · 끌거나 ↑↓로 바꾸기</div>` : ''}
-              ${visibleItems.length ? (c.key === 'queued' ? visibleItems.map((t, i) => taskCardHtml(t, { pickupIndex: i, pickupTotal: visibleItems.length })).join('') : visibleItems.map(t => taskCardHtml(t)).join('')) : ((hasVisibleCancelled || olderDoneCount > 0) ? '' : `
+              ${c.key === 'queued' && queuedReady.length > 0 ? `<div class="muted" style="font-size:11px;padding:0 2px 4px">위에서부터 에이전트가 가져가요 · 끌거나 ↑↓로 바꾸기</div>` : ''}
+              ${visibleItems.length ? (c.key === 'queued' ? visibleItems.map((t, i) => taskCardHtml(t, { pickupIndex: i, pickupTotal: visibleItems.length })).join('') : visibleItems.map(t => taskCardHtml(t)).join('')) : ((hasVisibleCancelled || olderDoneCount > 0 || (c.key === 'queued' && queuedWaiting.length > 0)) ? '' : `
                 <div class="kanban-empty-col">
                   <span>항목 없음</span>
                   <button type="button" class="btn sm" data-col-add-task="${c.key}" style="width:100%">+ 이 상태에 할일 추가</button>
                 </div>`)}
+              ${queuedWaitingHtml}
               ${c.key === 'done' && olderDoneCount > 0 ? (state.kanbanShowAllDone
                 ? `<button type="button" class="btn xs ghost" data-toggle-old-done="0" style="width:100%;margin-top:4px;color:var(--soft)">이전 끝난 할일 접기</button>`
                 : `<button type="button" class="btn xs ghost" data-toggle-old-done="1" style="width:100%;margin-top:4px;color:var(--soft)">이전 끝난 할일 ${olderDoneCount}개 더 보기</button>`) : ''}
@@ -1227,6 +1541,19 @@
       }, { passive: true });
     }
 
+    el.querySelectorAll('[data-toggle-waiting-deps]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      state.kanbanWaitingDepsOpen = b.dataset.toggleWaitingDeps === '1';
+      renderTasksView(el);
+    }));
+    el.querySelectorAll('[data-tc-deps]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const tid = b.dataset.tcDeps;
+      const tk = (state.tasks || []).find(x => x && x.task_id === tid);
+      if (tk) openTaskDepsPicker(b, tk);
+    }));
     el.querySelectorAll('[data-toggle-old-done]').forEach(b => b.addEventListener('click', e => {
       e.preventDefault();
       e.stopPropagation();
@@ -1572,7 +1899,7 @@
 
     // 카드 빠른 취소 (안 하기로) & 대기열 순서 버튼 (↑/↓)
     const getQueuedOrderedList = () => tasks
-      .filter(t => ['queued', 'requeued', 'assigned'].includes(String(t.status || '').toLowerCase()))
+      .filter(t => ['queued', 'requeued', 'assigned'].includes(String(t.status || '').toLowerCase()) && tasksResolveUnresolvedDeps(t).length === 0)
       .slice()
       .sort(tasksPickupCompare);
     el.querySelectorAll('[data-tc-cancel]').forEach(b => b.addEventListener('click', e => {
