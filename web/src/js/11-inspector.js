@@ -74,6 +74,8 @@
       const clearBtn = document.getElementById('btnClearInsp');
       if (clearBtn) clearBtn.addEventListener('click', ()=>setPlnPeekMode('side'));
       window.addEventListener('keydown', (e)=>{
+        const ime = (typeof isImeComposing === "function") ? isImeComposing(e) : Boolean(e && (e.isComposing || e.keyCode === 229 || e.which === 229));
+        if (ime) return;
         if (e.key === 'Escape' && !isMobileViewport() && getPlnPeekMode() !== 'side') setPlnPeekMode('side');
       });
     }
@@ -880,7 +882,12 @@
             <div class="insp-summary-label">남은 할일 (늦은 것 · 막힌 것 먼저)</div>
             <div class="insp-ref-list">${remainingTasks.map(t => inspTaskRowHtml(t, { showAssignee: true, showDue: true })).join('')}</div>
           </div>` : ''}
-        <button type="button" class="btn sm primary" id="btnMsAddTask" style="margin-top:2px">+ 이 목표에 할일 추가</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">
+          <button type="button" class="btn sm primary" id="btnMsAddTask">+ 이 목표에 할일 추가</button>
+          ${m.status === 'cancelled'
+            ? `<button type="button" class="btn sm" id="btnRestoreMsInsp">다시 살리기</button>`
+            : `<button type="button" class="btn sm danger-outline" id="btnCancelMsInsp">안 하기로</button>`}
+        </div>
       </div>
       <div class="insp-sec">
         <details class="mob-edit-disclosure">
@@ -893,10 +900,10 @@
               <div class="f-group"><label>마감일</label><input id="imDue" type="date" value="${fmtIsoInput(m.due_at)}"></div>
               <div class="f-group"><label>상태</label>
                 <select id="imStatus">
-                  ${['planned', 'active', 'at_risk', 'done', 'cancelled'].map(s => `<option value="${s}" ${m.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+                  ${[['planned', '예정'], ['active', '진행 중'], ['at_risk', '늦어질 수 있음'], ['done', '완료'], ['cancelled', '취소됨']].map(([s, lbl]) => `<option value="${s}" ${m.status === s ? 'selected' : ''}>${lbl}</option>`).join('')}
                 </select>
               </div>
-              <div class="f-group"><label>정렬 순서</label><input id="imSort" type="number" value="${m.sort_order || 10}"></div>
+              <div class="f-group"><label>정렬 순서</label><input id="imSort" type="number" value="${(m.sort_order !== null && m.sort_order !== undefined && m.sort_order !== '' && Number.isFinite(Number(m.sort_order))) ? Number(m.sort_order) : 0}"></div>
               <div class="f-group full"><label>완료 기준 (Goal Criteria)</label><textarea id="imCriteria" rows="3">${esc(m.goal_criteria || '')}</textarea></div>
             </div>
             <div style="display:flex;gap:6px;margin-top:4px">
@@ -910,6 +917,8 @@
 
     document.getElementById('btnSaveMsInsp').addEventListener('click', async () => {
       try {
+        const rawSort = document.getElementById('imSort').value;
+        const parsedSort = (rawSort !== '' && Number.isFinite(Number(rawSort))) ? Math.trunc(Number(rawSort)) : 0;
         const r = await api(`/api/milestones/${encodeURIComponent(m.milestone_id)}`, {
           method: 'PATCH',
           body: JSON.stringify({
@@ -917,7 +926,7 @@
             start_at: parseIsoDateMs(document.getElementById('imStart').value, false),
             due_at: parseIsoDateMs(document.getElementById('imDue').value, true),
             status: document.getElementById('imStatus').value,
-            sort_order: Number(document.getElementById('imSort').value || 10),
+            sort_order: parsedSort,
             goal_criteria: document.getElementById('imCriteria').value.trim()
           })
         });
@@ -926,6 +935,28 @@
       } catch (err) { toast(err.message, 'err'); }
     });
     document.getElementById('btnBcastMsInsp').addEventListener('click', () => broadcastMilestone(m.milestone_id));
+    document.getElementById('btnCancelMsInsp')?.addEventListener('click', () => {
+      if (typeof openCancelMilestoneModal === 'function') {
+        openCancelMilestoneModal(m, {
+          onDone: () => {
+            const fresh = inspFindAllMilestones().find(x => x && x.milestone_id === m.milestone_id);
+            if (fresh) openMilestoneInspector(fresh);
+          }
+        });
+      }
+    });
+    document.getElementById('btnRestoreMsInsp')?.addEventListener('click', async () => {
+      try {
+        await api(`/api/milestones/${encodeURIComponent(m.milestone_id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'active' })
+        });
+        toast('목표를 다시 살렸어요.', 'ok');
+        await refreshAll();
+        const fresh = inspFindAllMilestones().find(x => x && x.milestone_id === m.milestone_id);
+        if (fresh) openMilestoneInspector(fresh);
+      } catch (err) { toast(err.message || '다시 살리지 못했어요.', 'err'); }
+    });
     document.getElementById('btnMsAddTask')?.addEventListener('click', () => {
       openAddTaskModal(null);
       const sel = document.getElementById('mtMs');
@@ -1102,15 +1133,20 @@
       </div>
     `;
     const inspCanStart = !isTaskProgressDoneStatus(t.status) && t.status !== 'running' && t.status !== 'cancelled';
+    const inspIsCancelled = t.status === 'cancelled';
+    const inspAllMilestones = inspFindAllMilestones();
     const inspStatusActionsHtml = `
       <div class="insp-sec pt-insp-status-sec">
         <div class="pt-insp-status-bar">
-          <span class="muted" style="font-size:11.5px">상태 빠른 전환</span>
+          <span class="muted" style="font-size:11.5px">${inspIsCancelled ? '취소된 할일' : '상태 빠른 전환'}</span>
           <div class="pt-insp-status-btns">
+            ${inspIsCancelled ? `<button type="button" class="btn xs primary" id="btnRestoreTaskInsp" aria-label="취소한 할일 다시 살리기">다시 살리기</button>` : ''}
             ${inspCanStart ? `<button type="button" class="btn xs primary" id="btnStartTaskInsp">하는 중 시작</button>` : ''}
-            ${!isTaskProgressDoneStatus(t.status) && t.status !== 'cancelled' ? `<button type="button" class="btn xs emerald" id="btnQuickDoneTaskInsp">완료</button>` : ''}
+            ${!isTaskProgressDoneStatus(t.status) && !inspIsCancelled ? `<button type="button" class="btn xs emerald" id="btnQuickDoneTaskInsp">완료</button>` : ''}
+            ${!isTaskProgressDoneStatus(t.status) && !inspIsCancelled ? `<button type="button" class="btn xs danger-outline" id="btnCancelTaskInsp" aria-label="이 할일 안 하기로 표시">안 하기로</button>` : ''}
           </div>
         </div>
+        ${inspIsCancelled && t.close_reason ? `<div class="muted" style="font-size:12px;margin-top:4px">취소 이유: ${esc(t.close_reason)}</div>` : ''}
         <div id="taskAssignRunPrompt" class="pt-assign-run-inline" hidden>
           <p class="pt-assign-run-msg">누가 할지 먼저 정해 주세요</p>
           <div class="pt-assign-run-row">
@@ -1139,6 +1175,12 @@
               <div class="f-group"><label>선행 의존 (쉼표 구분)</label><input id="itDeps" value="${esc(parseList(t.depends_on).join(', '))}" placeholder="먼저 끝날 할일 번호"><div id="itDepsErr" role="alert" style="color:var(--red);font-size:11px;margin-top:2px" hidden></div></div>
               <div class="f-group"><label>상위 할일 번호</label><input id="itParent" value="${esc(t.parent_task_id || '')}" placeholder="상위 할일 번호"></div>
               <div class="f-group"><label for="itAssignee">담당자</label><select id="itAssignee">${buildAssigneeSelectOptionsHtml(t.project_id || state.projectId, getTaskAssigneeValue(t), { unassignedLabel: '담당 없음' })}</select></div>
+              <div class="f-group"><label for="itMilestone">목표</label>
+                <select id="itMilestone">
+                  <option value="" ${!t.milestone_id ? 'selected' : ''}>목표 없음</option>
+                  ${inspAllMilestones.map(ms => `<option value="${esc(ms.milestone_id)}" ${String(t.milestone_id || '') === String(ms.milestone_id) ? 'selected' : ''}>${esc(ms.title || '목표')}</option>`).join('')}
+                </select>
+              </div>
               <div class="f-group"><label>우선순위</label>
                 <select id="itPrio">${['P0', 'P1', 'P2'].map(p => `<option value="${p}" ${t.priority === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
               </div>
@@ -1193,6 +1235,7 @@
       { key: 'depends_on', id: 'itDeps', norm: v => String(v ?? '').split(',').map(s => s.trim()).filter(Boolean).join(','), fromTask: tk => parseList(tk.depends_on).join(', ') },
       { key: 'parent_task_id', id: 'itParent', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.parent_task_id ?? '') },
       { key: 'assignee_id', id: 'itAssignee', norm: v => String(v ?? '').trim(), fromTask: tk => getTaskAssigneeValue(tk) },
+      { key: 'milestone_id', id: 'itMilestone', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.milestone_id ?? '') },
       { key: 'priority', id: 'itPrio', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.priority ?? 'P1') },
       { key: 'description', id: 'itDesc', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.description ?? '') },
       { key: 'spec_path', id: 'itSpecPath', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.spec_path ?? '') },
@@ -1274,6 +1317,7 @@
             depends_on: deps,
             parent_task_id: document.getElementById('itParent').value.trim() || null,
             ...assigneePatch,
+            milestone_id: document.getElementById('itMilestone')?.value || null,
             priority: document.getElementById('itPrio').value,
             description: document.getElementById('itDesc').value.trim(),
             spec_path: document.getElementById('itSpecPath').value.trim() || null,
@@ -1333,6 +1377,33 @@
     };
     document.getElementById('btnDoneTaskInsp')?.addEventListener('click', handleInspDone);
     document.getElementById('btnQuickDoneTaskInsp')?.addEventListener('click', handleInspDone);
+    document.getElementById('btnCancelTaskInsp')?.addEventListener('click', () => {
+      if (typeof openCancelTaskModal === 'function') {
+        openCancelTaskModal(t, {
+          onDone: async () => {
+            const fresh = (state.tasks || []).find(x => x.task_id === t.task_id);
+            if (fresh) await openTaskInspector(fresh);
+          }
+        });
+      }
+    });
+    document.getElementById('btnRestoreTaskInsp')?.addEventListener('click', async () => {
+      showInlineTaskErr('taskTransitionInlineErr', '');
+      try {
+        await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
+          method: 'POST',
+          body: JSON.stringify({ status: 'queued', actor: 'human' })
+        });
+        toast('할일을 대기 목록으로 다시 살렸어요.', 'ok');
+        await refreshAll();
+        const fresh = (state.tasks || []).find(x => x.task_id === t.task_id);
+        if (fresh) await openTaskInspector(fresh);
+      } catch (err) {
+        const msg = String(err?.message || '다시 살리지 못했어요.');
+        showInlineTaskErr('taskTransitionInlineErr', msg);
+        toast(msg, 'err');
+      }
+    });
     document.getElementById('btnTaskReassign')?.addEventListener('click', async () => {
       const sel = document.getElementById('taskReassignSel');
       const fb = document.getElementById('taskReassignFeedback');
