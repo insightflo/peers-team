@@ -1221,16 +1221,36 @@
     }
   }
 
+  function commentDeliveryStatusLabel(raw) {
+    const st = String(raw || '').trim().toLowerCase();
+    if (st === 'pending') return '전달 기다림';
+    if (st === 'delivered') return '전달됨';
+    if (st === 'read') return '읽음';
+    return '';
+  }
+
+  function renderCommentDeliveryStatus(raw) {
+    const lbl = commentDeliveryStatusLabel(raw);
+    if (!lbl) return '';
+    const st = String(raw || '').trim().toLowerCase();
+    return `<span class="uxi-tl-delivery is-${esc(st)}" title="전달 상태">${esc(lbl)}</span>`;
+  }
+
   function renderTaskUnifiedTimeline(entries) {
     const list = Array.isArray(entries) ? entries : [];
-    if (!list.length) return '<div class="muted" style="font-size:12px">기록된 활동이 없습니다. 첫 작업 이력을 등록해보세요.</div>';
+    if (!list.length) return '<div class="muted" style="font-size:12px">아직 기록이 없어요. 아래에서 첫 한마디를 남겨 보세요.</div>';
     const kindMeta = {
       worklog: { label: '작업 이력', cls: 'k-worklog' },
       comment: { label: '코멘트', cls: 'k-comment' },
       blocker: { label: '차단 사유', cls: 'k-blocker' },
       decision: { label: '결정 메모', cls: 'k-decision' }
     };
-    return `<div class="uxi-tl-list">${list.slice().reverse().map(e => {
+    const sorted = list.slice().sort((a, b) => {
+      const ta = Number(a && (a.created_at ?? a.reported_at ?? a.at) || 0);
+      const tb = Number(b && (b.created_at ?? b.reported_at ?? b.at) || 0);
+      return ta - tb;
+    });
+    return `<div class="uxi-tl-list">${sorted.reverse().map(e => {
       if (e.type === 'audit') {
         return `<div class="uxi-tl-audit"><span aria-hidden="true">•</span><span>${formatTaskAuditEntry(e)}</span><span class="uxi-tl-time">${esc(fmtTimeAgo(e.at))}</span></div>`;
       }
@@ -1250,10 +1270,14 @@
         : (evidenceHasScheme
           ? `<span class="uxi-tl-ref" title="외부 실행 링크는 비활성화됨">${icoSvg('link')} ${esc(truncText(evidenceRaw, 40))}</span>`
           : `<button type="button" class="uxi-tl-ref" data-uxi-tl-copy="${esc(evidenceRaw)}" title="클릭하여 참조 복사">${icoSvg('link')} ${esc(truncText(evidenceRaw, 40))}</button>`)) : '';
+      const deliveryHtml = renderCommentDeliveryStatus(e.delivery_status);
+      const threadTag = e._thread_title ? `<span class="uxi-tl-thread-tag" title="${esc(e._thread_title)}">논의</span>` : '';
       return `<div class="uxi-tl-item">
         <div class="uxi-tl-head">
           <span class="uxi-tl-kind ${km.cls}">${km.label}</span>
+          ${threadTag}
           <span class="uxi-tl-author">${esc(resolvePeerDisplayName(e.author || '-'))}</span>
+          ${deliveryHtml}
           <span class="uxi-tl-time">${esc(fmtTimeAgo(e.created_at || e.at))}</span>
         </div>
         <div class="uxi-tl-body">${esc(e.body || '')}</div>
